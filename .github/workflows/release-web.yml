@@ -53,6 +53,11 @@ jobs:
             DIST=$(cygpath -m "$DIST")
           fi
           mkdir "$DIST"
+          companions=$(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN" | tr -d '\r')
+          files=("$OUTPUT")
+          while IFS= read -r name; do
+            if [[ -n "$name" ]]; then files+=("$name"); fi
+          done <<< "$companions"
           args=()
           if [[ -n "$PACKAGES_TOKEN" ]]; then
             args+=(--secret "id=GITHUB_TOKEN,env=PACKAGES_TOKEN")
@@ -64,7 +69,7 @@ jobs:
           docker build "${args[@]}" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$GITHUB_REF_NAME" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f "Dockerfile.$OUTPUT" -t local:test .
           docker save local:test -o "$DIST/$OUTPUT"
           cd "$DIST"
-          for file in "$OUTPUT" $(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN"); do
+          for file in "${files[@]}"; do
             test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1
             if [[ "$RUNNER_OS" == macOS ]]; then
               shasum -a 256 "$file" >> SHA256SUMS

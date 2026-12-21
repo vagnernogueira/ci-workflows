@@ -11,7 +11,7 @@ DOWNLOAD = """- uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac065
     path: incoming"""
 BUILD = {
     'cli': '''make package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" DIST="$DIST"
-for file in "$OUTPUT" $(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN"); do
+for file in "${files[@]}"; do
   if [[ "$file" == "$OUTPUT.sha256" ]]; then
     if [[ "$RUNNER_OS" == macOS ]]; then
       (cd "$DIST" && shasum -a 256 "$OUTPUT" > "$file")

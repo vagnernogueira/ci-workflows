@@ -40,8 +40,13 @@ jobs:
             DIST=$(cygpath -m "$DIST")
           fi
           mkdir "$DIST"
+          companions=$(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN" | tr -d '\r')
+          files=("$OUTPUT")
+          while IFS= read -r name; do
+            if [[ -n "$name" ]]; then files+=("$name"); fi
+          done <<< "$companions"
           make package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" DIST="$DIST"
-          for file in "$OUTPUT" $(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN"); do
+          for file in "${files[@]}"; do
             if [[ "$file" == "$OUTPUT.sha256" ]]; then
               if [[ "$RUNNER_OS" == macOS ]]; then
                 (cd "$DIST" && shasum -a 256 "$OUTPUT" > "$file")
@@ -52,7 +57,7 @@ jobs:
             make test-package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$file" DIST="$DIST"
           done
           cd "$DIST"
-          for file in "$OUTPUT" $(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN"); do
+          for file in "${files[@]}"; do
             test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1
             if [[ "$RUNNER_OS" == macOS ]]; then
               shasum -a 256 "$file" >> SHA256SUMS

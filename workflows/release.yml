@@ -39,9 +39,14 @@ jobs:
             DIST=$(cygpath -m "$DIST")
           fi
           mkdir "$DIST"
+          companions=$(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN" | tr -d '\r')
+          files=("$OUTPUT")
+          while IFS= read -r name; do
+            if [[ -n "$name" ]]; then files+=("$name"); fi
+          done <<< "$companions"
           # @build
           cd "$DIST"
-          for file in "$OUTPUT" $(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN"); do
+          for file in "${files[@]}"; do
             test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1
             if [[ "$RUNNER_OS" == macOS ]]; then
               shasum -a 256 "$file" >> SHA256SUMS
