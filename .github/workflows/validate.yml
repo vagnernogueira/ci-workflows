@@ -30,7 +30,7 @@ jobs:
           python3 -I -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -I -m pip install jsonschema==4.25.1
           "$RUNNER_TEMP/venv/bin/python" -I - ci delivery.json <<'PY'
-          SCHEMA = '{"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "https://github.com/vagnernogueira/ci-workflows/raw/main/schemas/delivery.schema.json", "type": "object", "additionalProperties": false, "required": ["schemaVersion", "branch", "components"], "properties": {"schemaVersion": {"type": "integer", "const": 1}, "branch": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?![\\\\s\\\\S])"}, "components": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "profile", "tagPrefix", "outputs"], "properties": {"id": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(?![\\\\s\\\\S])"}, "profile": {"enum": ["cli", "web"]}, "tagPrefix": {"type": "string", "maxLength": 64, "pattern": "^(?:[a-z][a-z0-9-]*-)?v(?![\\\\s\\\\S])"}, "outputs": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true}}, "if": {"properties": {"profile": {"const": "cli"}}}, "then": {"properties": {"outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*(?![\\\\s\\\\S])", "not": {"enum": ["SHA256SUMS", "delivery-release.json"]}}}}}, "else": {"properties": {"outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\\\s\\\\S])"}}}}}}}}'
+          SCHEMA = '{"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "https://github.com/vagnernogueira/ci-workflows/raw/main/schemas/delivery.schema.json", "type": "object", "additionalProperties": false, "required": ["schemaVersion", "branch", "components"], "properties": {"schemaVersion": {"type": "integer", "const": 1}, "branch": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?![\\\\s\\\\S])"}, "components": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "profile", "tagPrefix", "outputs"], "properties": {"id": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(?![\\\\s\\\\S])"}, "profile": {"enum": ["cli", "web"]}, "tagPrefix": {"type": "string", "maxLength": 64, "pattern": "^(?:[a-z][a-z0-9-]*-)?v(?![\\\\s\\\\S])"}, "runners": {"type": "object", "maxProperties": 100, "additionalProperties": {"enum": ["ubuntu-24.04", "windows-2025", "macos-15"]}}, "outputs": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true}}, "if": {"properties": {"profile": {"const": "cli"}}}, "then": {"properties": {"outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*(?![\\\\s\\\\S])", "not": {"enum": ["SHA256SUMS", "delivery-release.json"]}}}}}, "else": {"properties": {"runners": false, "outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\\\s\\\\S])"}}}}}}}}'
           """Contrato v1 e seleção da revisão. O gerador incorpora este módulo na CI."""
           import argparse
           import json
@@ -62,6 +62,9 @@ jobs:
                   values = [c[field] for c in data['components']]
                   if len(set(values)) != len(values):
                       raise ValueError(f'{field} repetido')
+              for component in data['components']:
+                  if set(component.get('runners', {})) - set(component['outputs']):
+                      raise ValueError('Runner sem saída correspondente')
               return data
 
 
@@ -72,7 +75,10 @@ jobs:
                   raise ValueError('Tag inválida ou sem componente único')
               component = matches[0]
               version = tag[len(component['tagPrefix']):]
-              return {**component, 'tag': tag, 'version': version,
+              runners = component.get('runners', {})
+              matrix = [{'output': name, 'runner': runners.get(name, 'ubuntu-24.04')}
+                        for name in component['outputs']]
+              return {**component, 'matrix': matrix, 'tag': tag, 'version': version,
                       'action': 'prerelease' if '-rc.' in version else 'release'}
 
 

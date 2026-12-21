@@ -29,6 +29,9 @@ def read_contract(path):
         values = [c[field] for c in data['components']]
         if len(set(values)) != len(values):
             raise ValueError(f'{field} repetido')
+    for component in data['components']:
+        if set(component.get('runners', {})) - set(component['outputs']):
+            raise ValueError('Runner sem saída correspondente')
     return data
 
 
@@ -39,7 +42,10 @@ def plan(data, tag):
         raise ValueError('Tag inválida ou sem componente único')
     component = matches[0]
     version = tag[len(component['tagPrefix']):]
-    return {**component, 'tag': tag, 'version': version,
+    runners = component.get('runners', {})
+    matrix = [{'output': name, 'runner': runners.get(name, 'ubuntu-24.04')}
+              for name in component['outputs']]
+    return {**component, 'matrix': matrix, 'tag': tag, 'version': version,
             'action': 'prerelease' if '-rc.' in version else 'release'}
 
 

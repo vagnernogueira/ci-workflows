@@ -16,6 +16,10 @@
           "id": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])"},
           "profile": {"enum": ["cli", "web"]},
           "tagPrefix": {"type": "string", "maxLength": 64, "pattern": "^(?:[a-z][a-z0-9-]*-)?v(?![\\s\\S])"},
+          "runners": {
+            "type": "object", "maxProperties": 100,
+            "additionalProperties": {"enum": ["ubuntu-24.04", "windows-2025", "macos-15"]}
+          },
           "outputs": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true}
         },
         "if": {"properties": {"profile": {"const": "cli"}}},
@@ -23,7 +27,7 @@
           "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*(?![\\s\\S])",
           "not": {"enum": ["SHA256SUMS", "delivery-release.json"]}
         }}}},
-        "else": {"properties": {"outputs": {"items": {
+        "else": {"properties": {"runners": false, "outputs": {"items": {
           "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\s\\S])"
         }}}}
       }

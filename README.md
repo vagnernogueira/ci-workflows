@@ -18,12 +18,12 @@ make release-plan TAG=cli-v1.2.3
 
 O comando validate verifica o contrato. O comando plan seleciona um componente sem consultar Git ou criar uma tag. A verificação de histórico e versão ocorre no workflow. O alvo check executa actionlint, compara os arquivos gerados com as fontes e roda testes isolados. O exemplo de build local gera examples/mixed/dist/tool.pyz.
 
-## Acesso privado e revisão fixa
+## Acesso e revisão fixa
 
-1. Em ci-workflows, abra **Settings → Actions → General → Access** e autorize os repositórios privados elegíveis da conta. Revise quem pode ler os logs dos consumidores, inclusive colaboradores externos. Consulte o [guia de compartilhamento privado](https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories).
-2. No consumidor privado, permita o uso deste repositório e das actions de checkout e artefatos. Para web, confira se o repositório tem acesso ao pacote GHCR e se a política permite publicar pacotes. Use o GITHUB_TOKEN do próprio consumidor. Nenhum PAT, segredo de VPS ou secrets: inherit é necessário.
+1. A origem pública permite chamadas de repositórios públicos e privados. Confira as [regras de acesso do GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#access-to-reusable-workflows). A visibilidade dos pacotes GHCR deve ser verificada separadamente.
+2. No consumidor, permita o uso deste repositório e das actions de checkout e artefatos. Para web, confira se o repositório tem acesso ao pacote GHCR e se a política permite publicar pacotes. Use o GITHUB_TOKEN do próprio consumidor. Nenhum PAT, segredo de VPS ou secrets: inherit é necessário.
 3. Escolha um commit revisado que já exista no remoto de ci-workflows. Confira o SHA completo com git rev-parse e a presença dos workflows nessa revisão. No [caller](examples/callers/delivery.yml), substitua todas as ocorrências de SHA_PLACEHOLDER pelos mesmos 40 dígitos hexadecimais. Ajuste branches à branch padrão. Instale o resultado no consumidor em .github/workflows/delivery.yml. Para atualizar, revise a diferença e troque as três referências juntas. Veja [reutilização de workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
-4. Proteja a branch padrão, as tags e os arquivos de CI contra alterações não revisadas. Restrinja quem pode criar, mover e remover tags. O caller da revisão marcada define as permissões máximas. Antes da adoção, valide acesso em um repositório privado descartável usando workflow_dispatch. Uma RC real requer autorização própria.
+4. Proteja a branch padrão, as tags e os arquivos de CI contra alterações não revisadas. Restrinja quem pode criar, mover e remover tags. O caller da revisão marcada define as permissões máximas. Antes da adoção, valide acesso em um repositório de teste isolado usando workflow_dispatch. Uma RC real requer autorização própria.
 
 Exemplo de renderização local para inspeção, no checkout revisado de ci-workflows, após disponibilizar a revisão no GitHub.
 
@@ -34,7 +34,7 @@ git show "$sha:examples/callers/delivery.yml" | sed "s/SHA_PLACEHOLDER/$sha/g"
 
 ## Contrato v1
 
-O [schema canônico](schemas/delivery.schema.json) define delivery.json na raiz. Só os campos do [exemplo misto](examples/mixed/delivery.json) são aceitos. O validador também rejeita chaves JSON repetidas, IDs e prefixos duplicados. A branch deve coincidir com a padrão no GitHub. Use um ou mais componentes com prefixos distintos. Cada um declara de 1 a 100 saídas únicas.
+O [schema canônico](schemas/delivery.schema.json) define delivery.json na raiz. Veja o [exemplo misto](examples/mixed/delivery.json) e a opção runners para CLI abaixo. O validador também rejeita chaves JSON repetidas, IDs e prefixos duplicados. A branch deve coincidir com a padrão no GitHub. Use um ou mais componentes com prefixos distintos. Cada um declara de 1 a 100 saídas únicas.
 
 | Perfil | Prefixo e tag de exemplo | Fonte de versão | Saídas |
 | --- | --- | --- | --- |
@@ -59,7 +59,19 @@ A validação da tag busca o histórico, compara HEAD, commit da tag e SHA do ev
 
 ### CLI
 
-Uma entrada da matriz por nome de arquivo em Ubuntu 24.04. Implemente make package e make test-package com COMPONENT, VERSION, OUTPUT e DIST. O primeiro gera exatamente DIST/OUTPUT e o segundo testa o pacote. O exemplo empacota Python com zipapp e tar e testa a ajuda em diretório temporário. Para binários, implemente compilação cruzada e testes apropriados ao destino. Para wheels e dependências específicas de ABI, prepare por plataforma o pacote instalável e valide em ambiente limpo. Esta matriz não oferece runners Windows ou macOS nativos.
+Cada arquivo tem uma entrada na matriz. O padrão é ubuntu-24.04. Implemente make package e make test-package com COMPONENT, VERSION, OUTPUT e DIST. O primeiro gera exatamente DIST/OUTPUT e o segundo testa o pacote. O exemplo empacota Python com zipapp e tar e testa a ajuda em diretório temporário. Para binários, implemente compilação cruzada e testes apropriados ao destino. Para wheels e dependências específicas de ABI, prepare por plataforma o pacote instalável e valide em ambiente limpo.
+
+Para compilar e testar nativamente, inclua no componente CLI um mapa opcional de arquivo para runner hospedado. Cada chave deve existir em outputs. Apenas ubuntu-24.04, windows-2025 e macos-15 são aceitos. O perfil web permanece em Ubuntu.
+
+```json
+{
+  "id": "cli", "profile": "cli", "tagPrefix": "cli-v",
+  "outputs": ["tool-linux", "tool.exe", "tool-macos"],
+  "runners": {"tool.exe": "windows-2025", "tool-macos": "macos-15"}
+}
+```
+
+Os dois alvos Make rodam no sistema escolhido. Use nomes distintos por destino e ferramentas disponíveis nesse runner. No Windows, DIST usa barras normais com letra de unidade. Para receitas POSIX, selecione `SHELL := bash.exe` no Makefile do Windows. A validação geral e a publicação continuam em Ubuntu.
 
 O workflow calcula SHA-256 por arquivo, baixa o conjunto, verifica nomes, quantidade e hashes e acrescenta delivery-release.json e SHA256SUMS. Use arquivos compactados se precisar preservar permissões de execução.
 

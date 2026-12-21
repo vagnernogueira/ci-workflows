@@ -15,11 +15,11 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
       fromJSON(needs.validate.outputs.plan).profile == 'cli'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        output: ${{ fromJSON(needs.validate.outputs.plan).outputs }}
+        include: ${{ fromJSON(needs.validate.outputs.plan).matrix }}
     env:
       COMPONENT: ${{ fromJSON(needs.validate.outputs.plan).id }}
       VERSION: ${{ fromJSON(needs.validate.outputs.plan).version }}
@@ -29,14 +29,22 @@ jobs:
         with:
           ref: ${{ fromJSON(needs.validate.outputs.plan).sha }}
           persist-credentials: false
-      - run: |
+      - shell: bash
+        run: |
           export DIST="$RUNNER_TEMP/dist"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            DIST=$(cygpath -m "$DIST")
+          fi
           mkdir "$DIST"
           make package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" DIST="$DIST"
           make test-package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" DIST="$DIST"
           cd "$DIST"
           test -f "$OUTPUT" && test -s "$OUTPUT" && test ! -L "$OUTPUT" || exit 1
-          sha256sum "$OUTPUT" > SHA256SUMS
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 "$OUTPUT" > SHA256SUMS
+          else
+            sha256sum "$OUTPUT" > SHA256SUMS
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cli-${{ matrix.output }}

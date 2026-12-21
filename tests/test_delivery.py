@@ -54,6 +54,24 @@ class Contract(Fixture):
         with self.assertRaises(jsonschema.ValidationError):
             d.read_contract(self.path)
 
+    def test_native_matrix(self):
+        cli = self.data['components'][1]
+        cli['runners'] = {'tool.pyz': 'windows-2025', 'tool.tar.gz': 'macos-15'}
+        self.path.write_text(json.dumps(self.data))
+        plan = d.plan(d.read_contract(self.path), 'cli-v1.2.3')
+        self.assertEqual(plan['matrix'], [
+            {'output': 'tool.pyz', 'runner': 'windows-2025'},
+            {'output': 'tool.tar.gz', 'runner': 'macos-15'}])
+        del cli['runners']['tool.pyz']
+        self.assertEqual(d.plan(self.data, 'cli-v1.2.3')['matrix'][0]['runner'], 'ubuntu-24.04')
+        for index, runners in [(1, {'other': 'macos-15'}), (1, {'tool.pyz': 'self-hosted'}),
+                               (0, {'backend': 'windows-2025'})]:
+            self.data['components'][index]['runners'] = runners
+            self.path.write_text(json.dumps(self.data))
+            with self.assertRaises((ValueError, jsonschema.ValidationError)):
+                d.read_contract(self.path)
+            del self.data['components'][index]['runners']
+
     def test_duplicate_key(self):
         self.path.write_text('{"branch":"trunk",' + self.path.read_text()[1:])
         with self.assertRaises(ValueError):
