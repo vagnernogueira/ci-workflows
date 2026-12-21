@@ -38,6 +38,21 @@ class Contract(Fixture):
                 self.path.write_text(json.dumps({**self.data, field: value}))
                 d.read_contract(self.path)
 
+    def test_optional_node_version(self):
+        self.assertNotIn('nodeVersion', d.plan(self.data, 'cli-v1.2.3'))
+        for bad in ['latest', '24', 'v24.24.0', '>=24', '24.01.0', '24.0.0\\n', 24, None, '1.2.3;env']:
+            self.path.write_text(json.dumps(dict(self.data, nodeVersion=bad)))
+            with self.subTest(bad=bad), self.assertRaises(jsonschema.ValidationError):
+                d.read_contract(self.path)
+        for version in ['24.24.0', '22.17.1']:
+            self.path.write_text(json.dumps(dict(self.data, nodeVersion=version)))
+            data = d.read_contract(self.path)
+            for tag in ['cli-v1.2.3', 'v2.0.0-rc.1']:
+                self.assertEqual(d.plan(data, tag)['nodeVersion'], version)
+            with patch.object(d, 'git', return_value='a'*40):
+                result = d.verify(data, 'push', 'refs/heads/main', 'a'*40, 'main')
+                self.assertEqual(result['nodeVersion'], version)
+
     def test_component(self):
         for field, value in [('id', 'site'), ('tagPrefix', 'v'), ('id', '$(id)'),
                              ('profile', 'python'), ('tagPrefix', 'v.*'), ('outputs', []),
@@ -305,6 +320,20 @@ class Release(Fixture):
 
 
 class Workflows(unittest.TestCase):
+    def test_runtime_scope(self):
+        for workflow, expected in [('validate', {'check'}), ('release-cli', {'build'}),
+                                   ('release-web', {'build', 'test'})]:
+            jobs = yaml.safe_load((ROOT / f'.github/workflows/{workflow}.yml').read_text())['jobs']
+            seen = set()
+            for key, job in jobs.items():
+                for step in job.get('steps', []):
+                    if step.get('uses', '').startswith('actions/setup-node@'):
+                        seen.add(key)
+                        self.assertIn("nodeVersion != ''", step['if'])
+                        self.assertIn('.nodeVersion', step['with']['node-version'])
+                        self.assertFalse(step['with']['package-manager-cache'])
+            self.assertEqual(seen, expected)
+
     def test_workflows(self):
         for profile in ['cli', 'web']:
             jobs = yaml.safe_load((ROOT / f'.github/workflows/release-{profile}.yml').read_text())['jobs']

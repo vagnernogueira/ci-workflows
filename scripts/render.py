@@ -22,6 +22,9 @@ for file in "${files[@]}"; do
   make test-package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$file" DIST="$DIST"
 done''',
     'web': '''args=()
+if [[ -n "${NODE_VERSION:-}" ]]; then
+  args+=(--build-arg "NODE_VERSION=$NODE_VERSION")
+fi
 if [[ -n "$PACKAGES_TOKEN" ]]; then
   args+=(--secret "id=GITHUB_TOKEN,env=PACKAGES_TOKEN")
 fi
@@ -40,17 +43,22 @@ def insert(source, label, content):
     return source.replace(line, indent(content.rstrip(), line.split('#')[0]))
 
 
+def setup_node(template, source='validate'):
+    node = (TEMPLATES / 'setup-node.yml').read_text().replace('@source', source)
+    return insert(template, 'node', node)
+
+
 def render():
     schema = json.dumps(json.loads(Path('schemas/delivery.schema.json').read_text()))
     validator = f'SCHEMA = {schema!r}\n' + Path('scripts/delivery.py').read_text()
     validate = insert((TEMPLATES / 'validate.yml').read_text(), 'validator', validator)
-    yield 'validate', insert(validate, 'goals', Path('scripts/goals.py').read_text())
+    yield 'validate', setup_node(insert(validate, 'goals', Path('scripts/goals.py').read_text()), 'contract')
     code = Path('scripts/release.py').read_text()
     web = insert((TEMPLATES / 'web-jobs.yml').read_text(), 'download', DOWNLOAD)
-    web = insert(web, 'stage', code.split('def api(')[0] + "stage(json.loads(os.environ['PLAN']))")
+    web = insert(setup_node(web), 'stage', code.split('def api(')[0] + "stage(json.loads(os.environ['PLAN']))")
     for profile in BUILD:
         is_web = profile == 'web'
-        source = (TEMPLATES / 'release.yml').read_text()
+        source = setup_node((TEMPLATES / 'release.yml').read_text())
         source = insert(source, 'secrets', """inputs:
   require-endpoints:
     type: boolean

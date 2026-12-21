@@ -29,6 +29,7 @@ jobs:
         with:
           ref: ${{ fromJSON(needs.validate.outputs.plan).sha }}
           persist-credentials: false
+      # @node
       - shell: bash
         env:
           PLAN: ${{ needs.validate.outputs.plan }}

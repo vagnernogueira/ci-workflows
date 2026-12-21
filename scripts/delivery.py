@@ -46,6 +46,10 @@ def read_contract(path):
     return data
 
 
+def runtime(data):
+    return {'nodeVersion': data['nodeVersion']} if 'nodeVersion' in data else {}
+
+
 def plan(data, tag):
     matches = [c for c in data['components']
                if re.fullmatch(c['tagPrefix'] + VERSION, tag)]
@@ -56,7 +60,7 @@ def plan(data, tag):
     runners = component.get('runners', {})
     matrix = [{'output': name, 'runner': runners.get(name, 'ubuntu-24.04')}
               for name in component['outputs'] if name not in component.get('companions', {})]
-    return {**component, 'matrix': matrix, 'tag': tag, 'version': version,
+    return {**runtime(data), **component, 'matrix': matrix, 'tag': tag, 'version': version,
             'action': 'prerelease' if '-rc.' in version else 'release'}
 
 
@@ -69,7 +73,7 @@ def verify(data, event, ref, sha, default):
         raise ValueError('Branch padrão ou SHA divergente')
     if event in ('pull_request', 'workflow_dispatch') or (
             event == 'push' and ref == 'refs/heads/' + default):
-        return {'action': 'validate', 'sha': sha}
+        return {**runtime(data), 'action': 'validate', 'sha': sha}
     if event != 'push' or not ref.startswith('refs/tags/'):
         raise ValueError('Evento inesperado')
     result = plan(data, ref[10:])

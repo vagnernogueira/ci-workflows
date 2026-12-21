@@ -129,6 +129,8 @@ def inspect_repo(repo, config, pin):
         f.write_text(read('delivery.json'))
         data = delivery.read_contract(f)
     findings = interface(data, read('Makefile'), read('.github/workflows/delivery.yml'), read('AGENTS.md'),pin)
+    if 'package.json' in paths and 'nodeVersion' not in data:
+        findings.append('package.json na raiz sem nodeVersion no contrato')
     for component in data['components']:
         version = read('versions/'+component['id']+'.txt').strip()
         try:

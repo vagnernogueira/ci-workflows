@@ -11,7 +11,7 @@ import yaml
 class WindowsOutput(unittest.TestCase):
     def test_crlf(self):
         data = yaml.safe_load(Path('.github/workflows/release-cli.yml').read_text())
-        script, = [s['run'] for s in data['jobs']['build']['steps'] if 'run' in s]
+        script, = [s['run'] for s in data['jobs']['build']['steps'] if 'make test-package' in s.get('run', '')]
         with tempfile.TemporaryDirectory() as work:
             setup = r'''
 jq() { printf 'tool\r\ntool.sha256\r\n'; }

@@ -30,6 +30,21 @@ jobs:
         with:
           ref: ${{ fromJSON(needs.validate.outputs.plan).sha }}
           persist-credentials: false
+      - name: Set up project Node.js
+        if: fromJSON(needs.validate.outputs.plan).nodeVersion != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ fromJSON(needs.validate.outputs.plan).nodeVersion }}
+          package-manager-cache: false
+      - name: Verify project Node.js
+        if: fromJSON(needs.validate.outputs.plan).nodeVersion != ''
+        shell: bash
+        env:
+          NODE_VERSION: ${{ fromJSON(needs.validate.outputs.plan).nodeVersion }}
+        run: |
+          node -e 'console.log(process.version); require("node:assert/strict").equal(process.versions.node, process.env.NODE_VERSION)'
+          npm --version
+          echo "NODE_VERSION=$NODE_VERSION" >> "$GITHUB_ENV"
       - shell: bash
         env:
           PLAN: ${{ needs.validate.outputs.plan }}

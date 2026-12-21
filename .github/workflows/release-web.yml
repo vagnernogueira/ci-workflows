@@ -40,6 +40,21 @@ jobs:
         with:
           ref: ${{ fromJSON(needs.validate.outputs.plan).sha }}
           persist-credentials: false
+      - name: Set up project Node.js
+        if: fromJSON(needs.validate.outputs.plan).nodeVersion != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ fromJSON(needs.validate.outputs.plan).nodeVersion }}
+          package-manager-cache: false
+      - name: Verify project Node.js
+        if: fromJSON(needs.validate.outputs.plan).nodeVersion != ''
+        shell: bash
+        env:
+          NODE_VERSION: ${{ fromJSON(needs.validate.outputs.plan).nodeVersion }}
+        run: |
+          node -e 'console.log(process.version); require("node:assert/strict").equal(process.versions.node, process.env.NODE_VERSION)'
+          npm --version
+          echo "NODE_VERSION=$NODE_VERSION" >> "$GITHUB_ENV"
       - shell: bash
         env:
           PLAN: ${{ needs.validate.outputs.plan }}
@@ -59,6 +74,9 @@ jobs:
             if [[ -n "$name" ]]; then files+=("$name"); fi
           done <<< "$companions"
           args=()
+          if [[ -n "${NODE_VERSION:-}" ]]; then
+            args+=(--build-arg "NODE_VERSION=$NODE_VERSION")
+          fi
           if [[ -n "$PACKAGES_TOKEN" ]]; then
             args+=(--secret "id=GITHUB_TOKEN,env=PACKAGES_TOKEN")
           fi
@@ -215,6 +233,21 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker pull "$IMAGE"
           docker logout ghcr.io
+      - name: Set up project Node.js
+        if: fromJSON(needs.validate.outputs.plan).nodeVersion != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ fromJSON(needs.validate.outputs.plan).nodeVersion }}
+          package-manager-cache: false
+      - name: Verify project Node.js
+        if: fromJSON(needs.validate.outputs.plan).nodeVersion != ''
+        shell: bash
+        env:
+          NODE_VERSION: ${{ fromJSON(needs.validate.outputs.plan).nodeVersion }}
+        run: |
+          node -e 'console.log(process.version); require("node:assert/strict").equal(process.versions.node, process.env.NODE_VERSION)'
+          npm --version
+          echo "NODE_VERSION=$NODE_VERSION" >> "$GITHUB_ENV"
       - run: make test-image CONTAINER_ENGINE=docker COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" IMAGE="$IMAGE"
   publish:
     needs: [validate, stage, test]
