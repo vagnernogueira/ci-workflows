@@ -2,6 +2,9 @@
 .PHONY: help
 help:
 	@echo "help - Lista os alvos e seus parâmetros"
+	@echo "node-updates - Mostra as propostas Node.js para FLEET"
+	@echo "node-prs - Abre os PRs elegiveis em FLEET"
+	@echo "install-node-updates - Instala o agendamento na conta do VPS"
 	@echo "audit - Audita as entregas configuradas em FLEET"
 	@echo "setup - Instala as dependências de desenvolvimento"
 	@echo "dev - Executa o projeto em desenvolvimento"
@@ -45,3 +48,13 @@ release-plan:
 .PHONY: audit
 audit:
 	$(PYTHON) scripts/audit.py "$(FLEET)"
+
+.PHONY: node-updates node-prs install-node-updates
+node-updates:
+	$(PYTHON) scripts/node_updates.py "$(FLEET)"
+
+node-prs:
+	$(PYTHON) scripts/node_updates.py "$(FLEET)" --apply
+
+install-node-updates:
+	bash scripts/install-node-updates.sh

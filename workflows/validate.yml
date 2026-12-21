@@ -1,6 +1,13 @@
 name: Validate delivery
 on:
   workflow_call:
+    inputs:
+      all-node-prs:
+        type: boolean
+        default: false
+    secrets:
+      packages-token:
+        required: false
     outputs:
       plan:
         description: Verified delivery plan (JSON)
@@ -23,6 +30,8 @@ jobs:
       - id: verify
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ALL_NODE_PRS: ${{ inputs.all-node-prs }}
           DELETED: ${{ github.event.deleted }}
         run: |
           test "$DELETED" != true
@@ -52,3 +61,5 @@ jobs:
           check_goals(Path('Makefile').read_text(), profiles, Path(sys.argv[1]).read_text())
           PY
       - run: make check
+
+  # @review

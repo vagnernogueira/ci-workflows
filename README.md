@@ -128,3 +128,41 @@ Para projetos Node, acrescente `"nodeVersion": "24.24.0"` na raiz de delivery.js
 O plano validado leva a versão a make check, package, test-package, build web e test-image, inclusive em Windows e macOS. O workflow usa actions/setup-node fixado por SHA, desativa o cache automático e confere process.versions.node antes de executar o projeto. A versão entra no manifesto da nova release. O job de publicação não instala ferramentas do projeto. Para atualizar, altere o contrato em uma revisão validada, sem editar os YAML gerados nem instalar um segundo Node no Makefile.
 
 No Dockerfile, declare ARG NODE_VERSION para receber o valor de build. O projeto decide como selecionar a imagem de runtime. Jobs extras que precisam de Node devem ler o mesmo campo. Para reproduzir localmente, use `nvm install "$(node -p 'require("./delivery.json").nodeVersion')"` antes de make check.
+
+### Atualizações automáticas do Node.js
+
+Em projetos Node, registre também a política na raiz do contrato. Exemplo de campos de `delivery.json` para acompanhar a série 24.
+
+```json
+{
+  "nodeVersion": "24.24.0",
+  "nodeUpdates": "minor"
+}
+```
+
+| nodeUpdates | Versões propostas |
+| --- | --- |
+| `minor` | Correções e novas versões secundárias dentro do mesmo major |
+| `patch` | Somente correções dentro do mesmo major e minor |
+| `manual` | Nenhum PR automático |
+
+A omissão equivale a `manual` por compatibilidade, mas a auditoria solicita uma escolha explícita. Sem Node, omita os dois campos. A troca de major requer uma decisão no projeto. O robô não atualiza npm, Bun, dependências ou o runtime interno de Actions.
+
+O serviço consulta [Node.js](https://nodejs.org/dist/index.json) e o [manifesto do setup-node](https://github.com/actions/node-versions/blob/main/versions-manifest.json). Escolhe a maior versão estável permitida que esteja disponível nas plataformas necessárias. Lê a branch padrão pelo GitHub, ignora entradas `pending` e altera apenas `nodeVersion` em `automation/node-X.Y.Z`. Aguarda o PR anterior e respeita o fechamento sem integração da mesma versão. Uma branch divergente exige inspeção manual. Nenhuma ação de merge, tag ou deploy faz parte do serviço.
+
+PRs que mudam a versão ou a política executam `make check` e a matriz de pacotes nativos ou de imagens locais com os testes definidos no Makefile. Use `with.all-node-prs: true` em `validate` para executar essa matriz em todos os PRs Node. Para imagens que consomem pacotes privados, disponibilize `packages-token` em `validate` somente em PRs internos confiáveis. As imagens e os pacotes desses testes ficam nos runners. A publicação permanece exclusiva das tags.
+
+### Operação no VPS
+
+Use o mesmo inventário da auditoria em `~/.config/project-delivery/fleet.json`. A identidade de `gh` no host precisa de leitura dos repositórios e escrita de conteúdo e PRs nos adotantes automáticos. PRs dessa identidade disparam a CI normal. Não instale outro atualizador do mesmo campo. O serviço não executa código dos consumidores.
+
+```sh
+cd ~/ci-workflows
+make node-updates FLEET="$HOME/.config/project-delivery/fleet.json"  # prévia
+make install-node-updates  # após sincronizar main, preparar .venv e validar a revisão
+systemctl --user start project-node-updates.service
+journalctl --user -u project-node-updates.service -n 60
+systemctl --user list-timers project-node-updates.timer
+```
+
+O instalador copia a revisão para `~/.local/share/project-node-updates`. Reinstale após mudanças no serviço, no validador ou no schema. O timer persistente executa diariamente às 06h15 de São Paulo. Mantenha a sessão de usuário systemd disponível após logout. Para pausar a frota, use `systemctl --user disable --now project-node-updates.timer`. Para um só projeto, escolha `manual` no contrato. `make node-prs FLEET=...` aplica a rotina sob demanda, inclusive em um inventário isolado. Falhas são registradas e a execução termina com erro, sem impedir a verificação dos demais projetos quando a falha for local a um deles.

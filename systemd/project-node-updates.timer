@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily same-major Node.js update check
+
+[Timer]
+OnCalendar=*-*-* 06:15:00 America/Sao_Paulo
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Propose Node.js updates on GitHub for the delivery fleet
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/project-node-updates
+Environment=TMPDIR=%h/tmp/project-node-updates
+Environment=GH_PROMPT_DISABLED=1
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=15min
+ExecStartPre=/usr/bin/mkdir -p %h/tmp/project-node-updates
+ExecStart=/usr/bin/flock -n %t/project-node-updates.lock %h/ci-workflows/.venv/bin/python -EsB scripts/node_updates.py %h/.config/project-delivery/fleet.json --apply

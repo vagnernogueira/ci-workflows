@@ -321,7 +321,7 @@ class Release(Fixture):
 
 class Workflows(unittest.TestCase):
     def test_runtime_scope(self):
-        for workflow, expected in [('validate', {'check'}), ('release-cli', {'build'}),
+        for workflow, expected in [('validate', {'check', 'node-review'}), ('release-cli', {'build'}),
                                    ('release-web', {'build', 'test'})]:
             jobs = yaml.safe_load((ROOT / f'.github/workflows/{workflow}.yml').read_text())['jobs']
             seen = set()

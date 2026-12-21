@@ -86,6 +86,25 @@ def verify(data, event, ref, sha, default):
     return {**result, 'sha': sha, 'single': len(data['components']) == 1}
 
 
+def node_review(data, previous, always=False):
+    if not data.get('nodeVersion') or (not always and
+            all(data.get(k) == previous.get(k) for k in ('nodeVersion', 'nodeUpdates'))):
+        return {}
+    rows = []
+    for component in data['components']:
+        path = Path('versions', component['id'] + '.txt')
+        if path.resolve() != path.absolute():
+            raise ValueError('Unsafe version file')
+        version = path.read_text().strip()
+        group = plan(data, component['tagPrefix'] + version)
+        for job in group['matrix']:
+            extra = [key for key, primary in component.get('companions', {}).items()
+                     if primary == job['output']]
+            rows.append(dict(job, component=component['id'], profile=component['profile'],
+                             version=version, companions='\n'.join(extra)))
+    return {'review': rows}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=['validate', 'plan', 'ci'])
@@ -97,6 +116,13 @@ def main():
         env = os.environ
         result = verify(data, env['GITHUB_EVENT_NAME'], env['GITHUB_REF'],
                         env['GITHUB_SHA'], env['DEFAULT_BRANCH'])
+        if env['GITHUB_EVENT_NAME'] == 'pull_request' and data.get('nodeVersion'):
+            base = env['PR_BASE']
+            if not re.fullmatch('[0-9a-f]{40}', base):
+                raise ValueError('Invalid PR base')
+            previous = json.loads(git('show', base + ':delivery.json')) if git(
+                'ls-tree', '--name-only', base, '--', 'delivery.json') else {}
+            result.update(node_review(data, previous, env.get('ALL_NODE_PRS') == 'true'))
         with open(env['GITHUB_OUTPUT'], 'a') as out:
             print('plan=' + json.dumps(result, separators=(',', ':')), file=out)
     elif args.command == 'plan' and args.tag:
