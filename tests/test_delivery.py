@@ -175,6 +175,18 @@ class Release(Fixture):
         folder.rmdir()
         self.assertEqual(r.artifacts(plan), {'tool.pyz': Path('incoming/tool.pyz')})
 
+    def test_binary_checksum(self):
+        self.prepare(self.cli)
+        folder = Path('incoming/cli-tool.pyz')
+        checksum = folder / 'SHA256SUMS'
+        digest = r.sha256(folder / 'tool.pyz')
+        checksum.write_text(f'{digest} *tool.pyz\n')
+        self.assertEqual(list(r.artifacts(self.cli)), self.cli['outputs'])
+        for line in [f'{digest} *other', f'{digest} ?tool.pyz', '0'*64 + ' *tool.pyz']:
+            checksum.write_text(line + '\n')
+            with self.assertRaisesRegex(ValueError, 'Hash'):
+                r.artifacts(self.cli)
+
     def test_matrix(self):
         self.prepare(self.cli)
         self.assertEqual(list(r.artifacts(self.cli)), self.cli['outputs'])

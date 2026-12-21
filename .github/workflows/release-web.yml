@@ -112,7 +112,9 @@ jobs:
                   require(payload.is_file() and not payload.is_symlink() and payload.stat().st_size,
                           'Arquivo inválido')
                   digest = sha256(payload)
-                  require((folder / 'SHA256SUMS').read_text() == f'{digest}  {name}\n', 'Hash divergente')
+                  # Git Bash no Windows usa o marcador binário de sha256sum.
+                  checksum = (folder / 'SHA256SUMS').read_text()
+                  require(checksum in (f'{digest}  {name}\n', f'{digest} *{name}\n'), 'Hash divergente')
                   files[name] = payload
               return files
 
@@ -227,7 +229,9 @@ jobs:
                   require(payload.is_file() and not payload.is_symlink() and payload.stat().st_size,
                           'Arquivo inválido')
                   digest = sha256(payload)
-                  require((folder / 'SHA256SUMS').read_text() == f'{digest}  {name}\n', 'Hash divergente')
+                  # Git Bash no Windows usa o marcador binário de sha256sum.
+                  checksum = (folder / 'SHA256SUMS').read_text()
+                  require(checksum in (f'{digest}  {name}\n', f'{digest} *{name}\n'), 'Hash divergente')
                   files[name] = payload
               return files
 
