@@ -1,0 +1,137 @@
+# Gerado por make render. Edite workflows/ e scripts/.
+name: Validate delivery
+on:
+  workflow_call:
+    outputs:
+      plan:
+        description: Verified delivery plan (JSON)
+        value: ${{ jobs.contract.outputs.plan }}
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    outputs:
+      plan: ${{ steps.verify.outputs.plan }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: verify
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DELETED: ${{ github.event.deleted }}
+        run: |
+          test "$DELETED" != true
+          python3 -I -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -I -m pip install jsonschema==4.25.1
+          "$RUNNER_TEMP/venv/bin/python" -I - ci delivery.json <<'PY'
+          SCHEMA = '{"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "https://github.com/vagnernogueira/ci-workflows/raw/main/schemas/delivery.schema.json", "type": "object", "additionalProperties": false, "required": ["schemaVersion", "branch", "components"], "properties": {"schemaVersion": {"type": "integer", "const": 1}, "branch": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?![\\\\s\\\\S])"}, "components": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "profile", "tagPrefix", "outputs"], "properties": {"id": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(?![\\\\s\\\\S])"}, "profile": {"enum": ["cli", "web"]}, "tagPrefix": {"type": "string", "maxLength": 64, "pattern": "^(?:[a-z][a-z0-9-]*-)?v(?![\\\\s\\\\S])"}, "outputs": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true}}, "if": {"properties": {"profile": {"const": "cli"}}}, "then": {"properties": {"outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*(?![\\\\s\\\\S])", "not": {"enum": ["SHA256SUMS", "delivery-release.json"]}}}}}, "else": {"properties": {"outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\\\s\\\\S])"}}}}}}}}'
+          """Contrato v1 e seleção da revisão. O gerador incorpora este módulo na CI."""
+          import argparse
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          import jsonschema
+
+          NUMBER = r"(?:0|[1-9][0-9]*)"
+          VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-rc\.[1-9][0-9]*)?"
+
+
+          def unique_object(pairs):
+              obj = dict(pairs)
+              if len(obj) != len(pairs):
+                  raise ValueError("Chave JSON repetida")
+              return obj
+
+
+          def read_contract(path):
+              schema = json.loads(SCHEMA) if 'SCHEMA' in globals() else json.loads(
+                  (Path(__file__).resolve().parents[1] / 'schemas/delivery.schema.json').read_text())
+              data = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
+              jsonschema.Draft202012Validator(schema).validate(data)
+              for field in ('id', 'tagPrefix'):
+                  values = [c[field] for c in data['components']]
+                  if len(set(values)) != len(values):
+                      raise ValueError(f'{field} repetido')
+              return data
+
+
+          def plan(data, tag):
+              matches = [c for c in data['components']
+                         if re.fullmatch(c['tagPrefix'] + VERSION, tag)]
+              if len(matches) != 1 or len(tag) > 128:
+                  raise ValueError('Tag inválida ou sem componente único')
+              component = matches[0]
+              version = tag[len(component['tagPrefix']):]
+              return {**component, 'tag': tag, 'version': version,
+                      'action': 'prerelease' if '-rc.' in version else 'release'}
+
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+
+
+          def verify(data, event, ref, sha, default):
+              if default != data['branch'] or not re.fullmatch('[0-9a-f]{40}', sha) or git('rev-parse', 'HEAD') != sha:
+                  raise ValueError('Branch padrão ou SHA divergente')
+              if event in ('pull_request', 'workflow_dispatch') or (
+                      event == 'push' and ref == 'refs/heads/' + default):
+                  return {'action': 'validate', 'sha': sha}
+              if event != 'push' or not ref.startswith('refs/tags/'):
+                  raise ValueError('Evento inesperado')
+              result = plan(data, ref[10:])
+              if git('rev-parse', ref + '^{commit}') != sha:
+                  raise ValueError('SHA da tag divergente')
+              git('merge-base', '--is-ancestor', sha, 'refs/remotes/origin/' + default)
+              path = Path('versions', result['id'] + '.txt')
+              if path.resolve() != path.absolute() or path.read_text().strip() != result['version']:
+                  raise ValueError('Versão divergente')
+              return {**result, 'sha': sha, 'single': len(data['components']) == 1}
+
+
+          def main():
+              parser = argparse.ArgumentParser()
+              parser.add_argument('command', choices=['validate', 'plan', 'ci'])
+              parser.add_argument('file', type=Path)
+              parser.add_argument('tag', nargs='?')
+              args = parser.parse_args()
+              data = read_contract(args.file)
+              if args.command == 'ci':
+                  env = os.environ
+                  result = verify(data, env['GITHUB_EVENT_NAME'], env['GITHUB_REF'],
+                                  env['GITHUB_SHA'], env['DEFAULT_BRANCH'])
+                  with open(env['GITHUB_OUTPUT'], 'a') as out:
+                      print('plan=' + json.dumps(result, separators=(',', ':')), file=out)
+              elif args.command == 'plan' and args.tag:
+                  print(json.dumps(plan(data, args.tag)))
+              elif args.command == 'validate' and args.tag is None:
+                  print('delivery.json válido')
+              else:
+                  parser.error('Informe uma tag somente para plan')
+
+
+          if __name__ == '__main__':
+              try:
+                  main()
+              except (ValueError, OSError, subprocess.CalledProcessError, jsonschema.ValidationError) as error:
+                  sys.exit(f'Entrega recusada: {error}')
+          PY
+
+  check:
+    needs: contract
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ fromJSON(needs.contract.outputs.plan).sha }}
+          persist-credentials: false
+      - run: make check

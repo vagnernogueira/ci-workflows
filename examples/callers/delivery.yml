@@ -1,0 +1,26 @@
+name: Delivery
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.ref_type != 'tag' || github.event_name != 'push'
+    uses: vagnernogueira/ci-workflows/.github/workflows/validate.yml@SHA_PLACEHOLDER
+  cli:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    permissions:
+      contents: write
+    uses: vagnernogueira/ci-workflows/.github/workflows/release-cli.yml@SHA_PLACEHOLDER
+  web:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    permissions:
+      contents: write
+      packages: write
+    uses: vagnernogueira/ci-workflows/.github/workflows/release-web.yml@SHA_PLACEHOLDER

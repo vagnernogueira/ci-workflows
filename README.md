@@ -1,1 +1,88 @@
 # ci-workflows
+
+Workflows reutilizáveis para projetos mantidos no GitHub.com. A [skill project-delivery](https://github.com/vagnernogueira/agent-skills/tree/main/skills/project-delivery) prepara e diagnostica o consumidor. A validação na CI funciona independentemente da instalação da skill.
+
+## Uso local
+
+Use Linux com Make, Git, Python 3.11+ com venv e Go com suporte a download de toolchains. O validador isolado também funciona em Python 3.10 com jsonschema 4.18+. O setup instala as dependências Python em .venv e actionlint no diretório de binários do Go.
+
+```sh
+make setup
+make check
+make dev
+make build-local
+make release-plan TAG=cli-v1.2.3
+.venv/bin/python scripts/delivery.py validate examples/mixed/delivery.json
+.venv/bin/python scripts/delivery.py plan examples/mixed/delivery.json v2.0.0-rc.1
+```
+
+O comando validate verifica o contrato. O comando plan seleciona um componente sem consultar Git ou criar uma tag. A verificação de histórico e versão ocorre no workflow. O alvo check executa actionlint, compara os arquivos gerados com as fontes e roda testes isolados. O exemplo de build local gera examples/mixed/dist/tool.pyz.
+
+## Acesso privado e revisão fixa
+
+1. Em ci-workflows, abra **Settings → Actions → General → Access** e autorize os repositórios privados elegíveis da conta. Revise quem pode ler os logs dos consumidores, inclusive colaboradores externos. Consulte o [guia de compartilhamento privado](https://docs.github.com/en/actions/how-tos/reuse-automations/share-across-private-repositories).
+2. No consumidor privado, permita o uso deste repositório e das actions de checkout e artefatos. Para web, confira se o repositório tem acesso ao pacote GHCR e se a política permite publicar pacotes. Use o GITHUB_TOKEN do próprio consumidor. Nenhum PAT, segredo de VPS ou secrets: inherit é necessário.
+3. Escolha um commit revisado que já exista no remoto de ci-workflows. Confira o SHA completo com git rev-parse e a presença dos workflows nessa revisão. No [caller](examples/callers/delivery.yml), substitua todas as ocorrências de SHA_PLACEHOLDER pelos mesmos 40 dígitos hexadecimais. Ajuste branches à branch padrão. Instale o resultado no consumidor em .github/workflows/delivery.yml. Para atualizar, revise a diferença e troque as três referências juntas. Veja [reutilização de workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
+4. Proteja a branch padrão, as tags e os arquivos de CI contra alterações não revisadas. Restrinja quem pode criar, mover e remover tags. O caller da revisão marcada define as permissões máximas. Antes da adoção, valide acesso em um repositório privado descartável usando workflow_dispatch. Uma RC real requer autorização própria.
+
+Exemplo de renderização local para inspeção, no checkout revisado de ci-workflows, após disponibilizar a revisão no GitHub.
+
+```sh
+sha=$(git rev-parse HEAD)
+git show "$sha:examples/callers/delivery.yml" | sed "s/SHA_PLACEHOLDER/$sha/g"
+```
+
+## Contrato v1
+
+O [schema canônico](schemas/delivery.schema.json) define delivery.json na raiz. Só os campos do [exemplo misto](examples/mixed/delivery.json) são aceitos. O validador também rejeita chaves JSON repetidas, IDs e prefixos duplicados. A branch deve coincidir com a padrão no GitHub. Use um ou mais componentes com prefixos distintos. Cada um declara de 1 a 100 saídas únicas.
+
+| Perfil | Prefixo e tag de exemplo | Fonte de versão | Saídas |
+| --- | --- | --- | --- |
+| cli | `cli-v1.2.3` | versions/cli.txt contém 1.2.3 | tool.pyz e tool.tar.gz |
+| web | `v2.0.0-rc.1` | versions/site.txt contém 2.0.0-rc.1 | backend e frontend |
+
+A versão em versions/&lt;id&gt;.txt é X.Y.Z ou X.Y.Z-rc.N com N positivo, sem zeros à esquerda. O comprimento máximo da tag é 128. O arquivo deve ser regular e versionado. Para um projeto só CLI ou só web, mantenha um componente, remova o job do outro perfil no caller e ajuste os alvos do [Makefile consumidor](examples/mixed/Makefile). Um perfil único também aceita várias saídas.
+
+## Eventos e permissões
+
+Os três workflows usam workflow_call sem inputs obrigatórios nem secrets adicionais. validate.yml expõe plan em JSON. A revisão de código vem do evento GitHub, nunca de uma entrada manual.
+
+| Evento | Comportamento |
+| --- | --- |
+| PR, inclusive Dependabot | Valida o contrato e roda make check na revisão do PR com leitura |
+| Push na branch padrão | Valida também commits diretos |
+| workflow_dispatch, inclusive sobre tag | Apenas validação |
+| Push de tag | Cada workflow de release invoca validate.yml na mesma revisão e só o perfil selecionado constrói |
+| Remoção de tag | Ignorada pelo caller |
+
+A validação da tag busca o histórico, compara HEAD, commit da tag e SHA do evento e confirma ancestralidade na branch padrão. Cada release aguarda o próprio make check, inclusive se o push da branch ainda estiver rodando. Em projeto misto ambos os perfis repetem a validação. Os jobs com código do consumidor têm leitura. Apenas o estágio de imagens escreve pacotes e apenas o publicador escreve releases. Nenhum dos dois faz checkout do consumidor.
+
+### CLI
+
+Uma entrada da matriz por nome de arquivo em Ubuntu 24.04. Implemente make package e make test-package com COMPONENT, VERSION, OUTPUT e DIST. O primeiro gera exatamente DIST/OUTPUT e o segundo testa o pacote. O exemplo empacota Python com zipapp e tar e testa a ajuda em diretório temporário. Para binários, implemente compilação cruzada e testes apropriados ao destino. Para wheels e dependências específicas de ABI, prepare por plataforma o pacote instalável e valide em ambiente limpo. Esta matriz não oferece runners Windows ou macOS nativos.
+
+O workflow calcula SHA-256 por arquivo, baixa o conjunto, verifica nomes, quantidade e hashes e acrescenta delivery-release.json e SHA256SUMS. Use arquivos compactados se precisar preservar permissões de execução.
+
+### Web
+
+Cada saída usa Dockerfile.&lt;output&gt; com contexto na raiz. A matriz exporta imagens em arquivos Docker. Depois da conferência do conjunto, skopeo envia candidatos para ghcr.io/owner/repo/id/output com tag run-ID-TENTATIVA. Um job de leitura baixa cada imagem por digest e executa make test-image com COMPONENT, VERSION, OUTPUT e IMAGE. O teste deve usar a referência recebida.
+
+A promoção é a publicação de **um manifesto completo** na GitHub Release. delivery-release.json contém componente, versão, SHA, URL da execução e mapa de imagens por digest. Não há troca de aliases de imagem. Uma falha pode deixar candidatos no GHCR. Preserve os digests referenciados por releases ao aplicar políticas de limpeza.
+
+### Publicação e recuperação
+
+O publicador confere a tag no GitHub antes de criar o rascunho e novamente antes da promoção. Compara os digests de todos os assets enviados com os locais. Uma RC é pré-release. Apenas uma versão estável de projeto com componente único e superior às estáveis anteriores do mesmo prefixo pode mover o latest da GitHub Release. Em projetos mistos use sempre a tag explícita. A publicação é serializada por repositório.
+
+Uma release ou rascunho existente bloqueia a repetição. Em falha transitória anterior ao rascunho, reexecute a execução original enquanto os artefatos estiverem disponíveis por até dois dias. Se houver rascunho, inspecione os assets, a revisão e os logs antes de decidir sobre remoção manual. Nenhum asset é substituído automaticamente. Consulte a [API de releases](https://docs.github.com/en/rest/releases/releases).
+
+## VPS
+
+O [exemplo de operação](examples/mixed/vps.py) é independente da CI. No diretório do exemplo adaptado ao consumidor, o operador usa gh autenticado para leitura da release e Docker com acesso de leitura ao GHCR e Compose v2. O comando `make run REPO=conta/projeto VERSION=2.0.0` altera serviços. Ele confere o checksum e a identidade do manifesto, exige os dois digests, baixa ambas as imagens e então aplica o Compose com espera pelos healthchecks. O exemplo usa portas locais 18000 e 18001 e projeto delivery-example. Ajuste o isolamento antes de operar.
+
+Use `make status` para inspecionar e `make rollback REPO=conta/projeto VERSION=1.9.0` para reaplicar uma versão anterior publicada e compatível. O Compose não garante reversão automática nem desfaz migrações de dados. Checksum verifica integridade e pressupõe confiança no repositório de origem.
+
+## Manutenção
+
+Edite scripts/, schemas/ e os templates em workflows/. Execute `make render` e `make check`. Versione também os YAML gerados em .github/workflows/. A incorporação do código Python fixa o validador com o workflow e evita buscar scripts privados durante a execução. self-test.yml valida este repositório em PR e push na main.
+
+Os testes locais usam Git temporário, pacotes reais do exemplo e simulações de GitHub, GHCR e Compose. A execução hospedada, o acesso entre repositórios, o push de imagens e uma publicação de ponta a ponta dependem de ensaio autorizado.

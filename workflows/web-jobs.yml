@@ -1,0 +1,47 @@
+stage:
+  needs: [validate, build]
+  runs-on: ubuntu-24.04
+  permissions:
+    packages: write
+  outputs:
+    images: ${{ steps.stage.outputs.images }}
+  steps:
+    # @download
+    - id: stage
+      env:
+        PLAN: ${{ needs.validate.outputs.plan }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y skopeo
+        echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        python3 -I - <<'PY'
+        # @stage
+        PY
+
+test:
+  needs: [validate, stage]
+  runs-on: ubuntu-24.04
+  permissions:
+    contents: read
+    packages: read
+  strategy:
+    matrix:
+      output: ${{ fromJSON(needs.validate.outputs.plan).outputs }}
+  env:
+    COMPONENT: ${{ fromJSON(needs.validate.outputs.plan).id }}
+    VERSION: ${{ fromJSON(needs.validate.outputs.plan).version }}
+    OUTPUT: ${{ matrix.output }}
+    IMAGE: ${{ fromJSON(needs.stage.outputs.images)[matrix.output] }}
+  steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      with:
+        ref: ${{ fromJSON(needs.validate.outputs.plan).sha }}
+        persist-credentials: false
+    - env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        docker pull "$IMAGE"
+        docker logout ghcr.io
+    - run: make test-image COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" IMAGE="$IMAGE"

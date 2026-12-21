@@ -1,0 +1,14 @@
+name: delivery-example
+services:
+  backend:
+    image: ${BACKEND:?digest obrigatório}
+    ports: ["127.0.0.1:18000:8000"]
+    healthcheck: &health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+  frontend:
+    image: ${FRONTEND:?digest obrigatório}
+    ports: ["127.0.0.1:18001:8000"]
+    healthcheck: *health

@@ -1,0 +1,70 @@
+name: Release @profile
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    uses: ./.github/workflows/validate.yml
+
+  build:
+    needs: validate
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      fromJSON(needs.validate.outputs.plan).profile == '@profile'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        output: ${{ fromJSON(needs.validate.outputs.plan).outputs }}
+    env:
+      COMPONENT: ${{ fromJSON(needs.validate.outputs.plan).id }}
+      VERSION: ${{ fromJSON(needs.validate.outputs.plan).version }}
+      OUTPUT: ${{ matrix.output }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ fromJSON(needs.validate.outputs.plan).sha }}
+          persist-credentials: false
+      - run: |
+          export DIST="$RUNNER_TEMP/dist"
+          mkdir "$DIST"
+          # @build
+          cd "$DIST"
+          test -f "$OUTPUT" && test -s "$OUTPUT" && test ! -L "$OUTPUT" || exit 1
+          sha256sum "$OUTPUT" > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: @profile-${{ matrix.output }}
+          path: |
+            ${{ runner.temp }}/dist/${{ matrix.output }}
+            ${{ runner.temp }}/dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
+
+  # @webjobs
+  publish:
+    needs: [validate, @previous]
+    if: >-
+      success() && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      fromJSON(needs.validate.outputs.plan).profile == '@profile'
+    concurrency:
+      group: delivery-publish-${{ github.repository }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      PLAN: ${{ needs.validate.outputs.plan }}
+      # @images
+    steps:
+      # @download
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          # @publish
+          PY

@@ -1,0 +1,43 @@
+name: Validate delivery
+on:
+  workflow_call:
+    outputs:
+      plan:
+        description: Verified delivery plan (JSON)
+        value: ${{ jobs.contract.outputs.plan }}
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    outputs:
+      plan: ${{ steps.verify.outputs.plan }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: verify
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DELETED: ${{ github.event.deleted }}
+        run: |
+          test "$DELETED" != true
+          python3 -I -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -I -m pip install jsonschema==4.25.1
+          "$RUNNER_TEMP/venv/bin/python" -I - ci delivery.json <<'PY'
+          # @validator
+          PY
+
+  check:
+    needs: contract
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ fromJSON(needs.contract.outputs.plan).sha }}
+          persist-credentials: false
+      - run: make check

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/vagnernogueira/ci-workflows/raw/main/schemas/delivery.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "branch", "components"],
+  "properties": {
+    "schemaVersion": {"type": "integer", "const": 1},
+    "branch": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?![\\s\\S])"},
+    "components": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "profile", "tagPrefix", "outputs"],
+        "properties": {
+          "id": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])"},
+          "profile": {"enum": ["cli", "web"]},
+          "tagPrefix": {"type": "string", "maxLength": 64, "pattern": "^(?:[a-z][a-z0-9-]*-)?v(?![\\s\\S])"},
+          "outputs": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true}
+        },
+        "if": {"properties": {"profile": {"const": "cli"}}},
+        "then": {"properties": {"outputs": {"items": {
+          "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*(?![\\s\\S])",
+          "not": {"enum": ["SHA256SUMS", "delivery-release.json"]}
+        }}}},
+        "else": {"properties": {"outputs": {"items": {
+          "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\s\\S])"
+        }}}}
+      }
+    }
+  }
+}
