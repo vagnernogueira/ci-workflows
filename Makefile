@@ -2,6 +2,7 @@
 .PHONY: help
 help:
 	@echo "help - Lista os alvos e seus parâmetros"
+	@echo "audit - Audita as entregas configuradas em FLEET"
 	@echo "setup - Instala as dependências de desenvolvimento"
 	@echo "dev - Executa o projeto em desenvolvimento"
 	@echo "test - Executa os testes"
@@ -40,3 +41,7 @@ build-local:
 
 release-plan:
 	$(PYTHON) scripts/delivery.py plan examples/mixed/delivery.json "$(TAG)"
+
+.PHONY: audit
+audit:
+	$(PYTHON) scripts/audit.py "$(FLEET)"

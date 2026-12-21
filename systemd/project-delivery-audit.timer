@@ -1,0 +1,10 @@
+[Unit]
+Description=Check delivery contracts daily
+
+[Timer]
+OnCalendar=*-*-* 07:15:00 America/Sao_Paulo
+Persistent=true
+Unit=project-delivery-audit.service
+
+[Install]
+WantedBy=timers.target

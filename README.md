@@ -108,3 +108,15 @@ Execute `make help` para listar e documentar cada alvo público em uma linha `al
 No componente CLI, declare todos os arquivos em `outputs`. Com `"companions": {"tool.sha256":"tool", "skills.tar.gz":"tool"}` a matriz chama `package` uma vez para `tool` e testa cada arquivo no mesmo runner. Gere o arquivo complementar na mesma pasta DIST. A CI gera e confere o arquivo com sufixo .sha256 associado ao principal e cria SHA256SUMS para a release. Atribua runners apenas aos principais. Arquivos independentes continuam em jobs próprios.
 
 No componente web, `"imageLayout":"root"` preserva ghcr.io/owner/repo quando há uma única imagem web. Por padrão, use o caminho por componente e saída. O caller pode enviar `packages-token` como secret para BuildKit (id GITHUB_TOKEN). Com o input `require-endpoints: true` envie também os secrets `frontend-http` e `frontend-ws`. Os endereços chegam como VITE_API_URL e VITE_WS_URL e ficam públicos no frontend. Nunca use credenciais nesses endereços. O job de publicação web requer packages write e contents write.
+
+## Governança
+
+Execute `make audit FLEET=/caminho/fleet.json` com gh autenticado para leitura dos repositórios. O auditor inspeciona a revisão remota sem executar código dos projetos. Exemplo de configuração local:
+
+```json
+{"podman":true,"projects":{"owner/app":{"containers":{"site":"app"}},"owner/cli":{"pending":true}}}
+```
+
+Registre cada novo projeto no inventário. O mapa containers associa cada saída web ao nome local. Use pending durante a migração e remova ao adotar. O relatório JSON destaca alvos, ajuda, contrato, pins, jobs locais, versões, tags, SHA, hashes fornecidos pelo GitHub, manifesto, imagens e contêineres mapeados. Para cada job especializado, documente `- delivery-exception nome-do-job - motivo técnico detalhado` fora do bloco gerenciado em AGENTS.md. O código de saída 1 indica desvio, erro de consulta ou build Podman a investigar. Pendências planejadas permanecem visíveis.
+
+No VPS com checkout em ~/ci-workflows, use `make setup`, configure ~/.config/project-delivery/fleet.json e instale as duas unidades em systemd/ no gerenciador do usuário. Ative com `systemctl --user enable --now project-delivery-audit.timer`. Consulte `journalctl --user -u project-delivery-audit.service`. O timer verifica diariamente às 07h15 de São Paulo. A opção podman pesquisa os eventos disponíveis da conta nos últimos sete dias. Para separar histórico anterior à ativação, defina monitorFrom em ISO 8601 com fuso. Eventos não provam qual projeto iniciou o build. Confira o ID da imagem antes de atribuir responsabilidade. Não há correção, publicação nem reinício automático.

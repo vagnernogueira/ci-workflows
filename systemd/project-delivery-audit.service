@@ -1,0 +1,12 @@
+[Unit]
+Description=Audit GitHub releases and local Podman builds
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ci-workflows
+Environment=TMPDIR=%h/tmp/project-delivery-audit
+UMask=0077
+ExecStartPre=/usr/bin/mkdir -p %h/tmp/project-delivery-audit
+ExecStart=/usr/bin/make -s audit FLEET=%h/.config/project-delivery/fleet.json
+StandardOutput=journal
+StandardError=journal
