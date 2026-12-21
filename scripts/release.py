@@ -20,28 +20,41 @@ def sha256(path):
 
 def artifacts(plan):
     root = Path('incoming')
-    expected = {plan['profile'] + '-' + name for name in plan['outputs']}
-    # download-artifact v8 extrai um único artefato diretamente no destino.
+    links = plan.get('companions', {})
+    groups = {name: [name] for name in plan['outputs'] if name not in links}
+    for child, parent in links.items():
+        groups[parent].append(child)
+    expected = {plan['profile'] + '-' + name for name in groups}
     if len(expected) > 1:
         require({p.name for p in root.iterdir()} == expected, 'Matriz incompleta ou inesperada')
     files = {}
-    for name in plan['outputs']:
-        folder = root if len(expected) == 1 else root / (plan['profile'] + '-' + name)
+    for primary, names in groups.items():
+        folder = root if len(expected) == 1 else root / (plan['profile'] + '-' + primary)
         require(not folder.is_symlink() and
-                {p.name for p in folder.iterdir()} == {name, 'SHA256SUMS'},
+                {p.name for p in folder.iterdir()} == set(names) | {'SHA256SUMS'},
                 'Conteúdo inesperado')
-        payload = folder / name
-        require(payload.is_file() and not payload.is_symlink() and payload.stat().st_size,
-                'Arquivo inválido')
-        digest = sha256(payload)
-        # Git Bash no Windows usa o marcador binário de sha256sum.
-        checksum = (folder / 'SHA256SUMS').read_text()
-        require(checksum in (f'{digest}  {name}\n', f'{digest} *{name}\n'), 'Hash divergente')
-        files[name] = payload
+        sums = folder / 'SHA256SUMS'
+        require(sums.is_file() and not sums.is_symlink(), 'Lista inválida')
+        lines = sums.read_text().splitlines()
+        require(len(lines) == len(names), 'Hash divergente')
+        for name in names:
+            payload = folder / name
+            require(payload.is_file() and not payload.is_symlink() and payload.stat().st_size,
+                    'Arquivo inválido')
+            digest = sha256(payload)
+            require(any(f'{digest} {mark}{name}' in lines for mark in ' *'), 'Hash divergente')
+            files[name] = payload
+    for name, parent in links.items():
+        if name == parent + '.sha256':
+            require(files[name].read_text().strip() in
+                    (sha256(files[parent]) + mark + parent for mark in ('  ', ' *')),
+                    'Hash individual divergente')
     return files
 
 
 def image_repo(plan, name):
+    if plan.get("imageLayout") == "root":
+        return "ghcr.io/" + os.environ["GITHUB_REPOSITORY"].lower()
     return f"ghcr.io/{os.environ['GITHUB_REPOSITORY'].lower()}/{plan['id']}/{name}"
 
 
@@ -93,6 +106,34 @@ def latest(plan, releases):
     return True
 
 
+def inspect_digest(ref):
+    result = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', ref],
+                            capture_output=True, text=True)
+    if result.returncode:
+        require(re.search('not found|manifest unknown', result.stderr, re.I), 'Falha ao consultar GHCR')
+        return None
+    match = re.search(r'^Digest:\s+(sha256:[a-f0-9]{64})$', result.stdout, re.M)
+    require(match, 'Digest ausente')
+    return match[1]
+
+
+def promote(plan, images, move_latest):
+    check_images(plan, images)
+    aliases = [plan['tag']]
+    if move_latest:
+        aliases += [plan['tag'].rsplit('.', 1)[0], plan['tag'].split('.')[0], 'latest']
+    for ref in images.values():
+        repo, digest = ref.split('@')
+        require(inspect_digest(repo + ':' + aliases[0]) in (None, digest), 'Tag GHCR divergente')
+    for alias in aliases:
+        for ref in images.values():
+            repo, digest = ref.split('@')
+            target = repo + ':' + alias
+            subprocess.run(['docker', 'buildx', 'imagetools', 'create', '--prefer-index=false',
+                            '-t', target, ref], check=True)
+            require(inspect_digest(target) == digest, 'Promoção divergente')
+
+
 def publish(plan):
     env = os.environ
     require(env['GITHUB_EVENT_NAME'] == 'push' and env['GITHUB_REF'] == 'refs/tags/' + plan['tag']
@@ -134,5 +175,8 @@ def publish(plan):
     require(uploaded == {name: 'sha256:' + digest for name, digest in sums.items()},
             'Assets enviados divergentes')
     live_tag(plan)
+    if plan['profile'] == 'web':
+        promote(plan, images, latest(plan, releases))
+        live_tag(plan)
     api(endpoint, '--method', 'PATCH', body={
         'draft': False, 'make_latest': 'true' if latest(plan, releases) else 'false'})

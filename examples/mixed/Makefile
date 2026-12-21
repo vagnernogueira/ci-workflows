@@ -1,3 +1,18 @@
+.DEFAULT_GOAL := help
+.PHONY: help
+help:
+	@echo "help - Lista os alvos e seus parâmetros"
+	@echo "dev - Executa o projeto em desenvolvimento"
+	@echo "test - Executa os testes"
+	@echo "check - Executa testes e verificações do projeto"
+	@echo "build-local - Gera e verifica o artefato local sem publicar"
+	@echo "package - Gera o pacote em DIST com COMPONENT, VERSION e OUTPUT"
+	@echo "test-package - Testa COMPONENT, VERSION e OUTPUT em DIST"
+	@echo "test-image - Testa IMAGE com COMPONENT, VERSION e OUTPUT"
+	@echo "run - Inicia a entrega de REPO e VERSION"
+	@echo "rollback - Reativa a versão indicada por REPO e VERSION"
+	@echo "status - Exibe o estado dos serviços"
+
 .PHONY: dev test check build-local package test-package test-image
 dev:
 	python3 app --help

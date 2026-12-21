@@ -30,7 +30,7 @@ jobs:
           python3 -I -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -I -m pip install jsonschema==4.25.1
           "$RUNNER_TEMP/venv/bin/python" -I - ci delivery.json <<'PY'
-          SCHEMA = '{"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "https://github.com/vagnernogueira/ci-workflows/raw/main/schemas/delivery.schema.json", "type": "object", "additionalProperties": false, "required": ["schemaVersion", "branch", "components"], "properties": {"schemaVersion": {"type": "integer", "const": 1}, "branch": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?![\\\\s\\\\S])"}, "components": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "profile", "tagPrefix", "outputs"], "properties": {"id": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(?![\\\\s\\\\S])"}, "profile": {"enum": ["cli", "web"]}, "tagPrefix": {"type": "string", "maxLength": 64, "pattern": "^(?:[a-z][a-z0-9-]*-)?v(?![\\\\s\\\\S])"}, "runners": {"type": "object", "maxProperties": 100, "additionalProperties": {"enum": ["ubuntu-24.04", "windows-2025", "macos-15"]}}, "outputs": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true}}, "if": {"properties": {"profile": {"const": "cli"}}}, "then": {"properties": {"outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*(?![\\\\s\\\\S])", "not": {"enum": ["SHA256SUMS", "delivery-release.json"]}}}}}, "else": {"properties": {"runners": false, "outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\\\s\\\\S])"}}}}}}}}'
+          SCHEMA = '{"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "https://github.com/vagnernogueira/ci-workflows/raw/main/schemas/delivery.schema.json", "type": "object", "additionalProperties": false, "required": ["schemaVersion", "branch", "components"], "properties": {"schemaVersion": {"type": "integer", "const": 1}, "branch": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?![\\\\s\\\\S])"}, "components": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "profile", "tagPrefix", "outputs"], "properties": {"id": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(?![\\\\s\\\\S])"}, "profile": {"enum": ["cli", "web"]}, "tagPrefix": {"type": "string", "maxLength": 64, "pattern": "^(?:[a-z][a-z0-9-]*-)?v(?![\\\\s\\\\S])"}, "companions": {"type": "object", "additionalProperties": {"type": "string"}}, "imageLayout": {"enum": ["root", "nested"]}, "runners": {"type": "object", "maxProperties": 100, "additionalProperties": {"enum": ["ubuntu-24.04", "windows-2025", "macos-15"]}}, "outputs": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true}}, "if": {"properties": {"profile": {"const": "cli"}}}, "then": {"properties": {"imageLayout": false, "outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*(?![\\\\s\\\\S])", "not": {"enum": ["SHA256SUMS", "delivery-release.json"]}}}}}, "else": {"properties": {"companions": false, "runners": false, "outputs": {"items": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\\\s\\\\S])"}}}}}}}}'
           """Contrato v1 e seleção da revisão. O gerador incorpora este módulo na CI."""
           import argparse
           import json
@@ -65,6 +65,17 @@ jobs:
               for component in data['components']:
                   if set(component.get('runners', {})) - set(component['outputs']):
                       raise ValueError('Runner sem saída correspondente')
+                  outputs = component["outputs"]
+                  links = component.get("companions", {})
+                  if (not isinstance(links, dict) or any(
+                          child not in outputs or parent not in outputs or parent in links
+                          or child in component.get("runners", {}) for child, parent in links.items())):
+                      raise ValueError("Companheiro sem saída principal independente ou com runner próprio")
+                  if len({x.lower() for x in outputs}) != len(outputs):
+                      raise ValueError("Saídas ambíguas")
+                  if component.get("imageLayout") == "root" and (
+                          len(outputs) != 1 or sum(c["profile"] == "web" for c in data["components"]) != 1):
+                      raise ValueError("O caminho raiz exige uma única imagem web")
               return data
 
 
@@ -77,7 +88,7 @@ jobs:
               version = tag[len(component['tagPrefix']):]
               runners = component.get('runners', {})
               matrix = [{'output': name, 'runner': runners.get(name, 'ubuntu-24.04')}
-                        for name in component['outputs']]
+                        for name in component['outputs'] if name not in component.get('companions', {})]
               return {**component, 'matrix': matrix, 'tag': tag, 'version': version,
                       'action': 'prerelease' if '-rc.' in version else 'release'}
 
@@ -140,4 +151,35 @@ jobs:
         with:
           ref: ${{ fromJSON(needs.contract.outputs.plan).sha }}
           persist-credentials: false
+      - name: Verify Make interface
+        run: |
+          make -s help > "$RUNNER_TEMP/goals"
+          python3 -I - "$RUNNER_TEMP/goals" <<'PY'
+          """Check the public Make interface without running consumer recipes."""
+          import re
+
+
+          def check_goals(makefile, profiles, help_text=None):
+              required = {'help', 'dev', 'test', 'check', 'build-local'}
+              if 'cli' in profiles:
+                  required.update(['package', 'test-package'])
+              if 'web' in profiles:
+                  required.add('test-image')
+              targets = set()
+              for group in re.findall(r'^([a-zA-Z0-9_ -]+):(?!=)', makefile, re.M):
+                  targets.update(group.split())
+              missing = required - targets
+              if missing:
+                  raise ValueError('Alvos ausentes: ' + ', '.join(sorted(missing)))
+              if help_text is None:
+                  help_text = '\n'.join(re.findall(r'^\t@echo "([^"]+)"', makefile, re.M))
+              documented = re.findall(r'^([\w-]+) - \S.+$', help_text, re.M)
+              if targets != set(documented) or len(documented) != len(set(documented)):
+                  raise ValueError('make help incompleto ou repetido: ' +
+                                   ', '.join(sorted(targets ^ set(documented))))
+          import json, sys
+          from pathlib import Path
+          profiles = {c['profile'] for c in json.loads(Path('delivery.json').read_text())['components']}
+          check_goals(Path('Makefile').read_text(), profiles, Path(sys.argv[1]).read_text())
+          PY
       - run: make check

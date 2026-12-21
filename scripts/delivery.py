@@ -32,6 +32,17 @@ def read_contract(path):
     for component in data['components']:
         if set(component.get('runners', {})) - set(component['outputs']):
             raise ValueError('Runner sem saída correspondente')
+        outputs = component["outputs"]
+        links = component.get("companions", {})
+        if (not isinstance(links, dict) or any(
+                child not in outputs or parent not in outputs or parent in links
+                or child in component.get("runners", {}) for child, parent in links.items())):
+            raise ValueError("Companheiro sem saída principal independente ou com runner próprio")
+        if len({x.lower() for x in outputs}) != len(outputs):
+            raise ValueError("Saídas ambíguas")
+        if component.get("imageLayout") == "root" and (
+                len(outputs) != 1 or sum(c["profile"] == "web" for c in data["components"]) != 1):
+            raise ValueError("O caminho raiz exige uma única imagem web")
     return data
 
 
@@ -44,7 +55,7 @@ def plan(data, tag):
     version = tag[len(component['tagPrefix']):]
     runners = component.get('runners', {})
     matrix = [{'output': name, 'runner': runners.get(name, 'ubuntu-24.04')}
-              for name in component['outputs']]
+              for name in component['outputs'] if name not in component.get('companions', {})]
     return {**component, 'matrix': matrix, 'tag': tag, 'version': version,
             'action': 'prerelease' if '-rc.' in version else 'release'}
 

@@ -2,6 +2,17 @@
 name: Release web
 on:
   workflow_call:
+    inputs:
+      require-endpoints:
+        type: boolean
+        default: false
+    secrets:
+      packages-token:
+        required: false
+      frontend-http:
+        required: false
+      frontend-ws:
+        required: false
 
 permissions:
   contents: read
@@ -30,27 +41,41 @@ jobs:
           ref: ${{ fromJSON(needs.validate.outputs.plan).sha }}
           persist-credentials: false
       - shell: bash
+        env:
+          PLAN: ${{ needs.validate.outputs.plan }}
+          PACKAGES_TOKEN: ${{ secrets.packages-token }}
+          VITE_API_URL: ${{ secrets.frontend-http }}
+          VITE_WS_URL: ${{ secrets.frontend-ws }}
+          REQUIRE_ENDPOINTS: ${{ inputs.require-endpoints }}
         run: |
           export DIST="$RUNNER_TEMP/dist"
           if [[ "$RUNNER_OS" == Windows ]]; then
             DIST=$(cygpath -m "$DIST")
           fi
           mkdir "$DIST"
-          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f "Dockerfile.$OUTPUT" -t local:test .
+          args=()
+          if [[ -n "$PACKAGES_TOKEN" ]]; then
+            args+=(--secret "id=GITHUB_TOKEN,env=PACKAGES_TOKEN")
+          fi
+          if [[ "$REQUIRE_ENDPOINTS" == true ]]; then
+            test -n "$VITE_API_URL" && test -n "$VITE_WS_URL" || exit 1
+            args+=(--build-arg VITE_API_URL --build-arg VITE_WS_URL)
+          fi
+          docker build "${args[@]}" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$GITHUB_REF_NAME" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f "Dockerfile.$OUTPUT" -t local:test .
           docker save local:test -o "$DIST/$OUTPUT"
           cd "$DIST"
-          test -f "$OUTPUT" && test -s "$OUTPUT" && test ! -L "$OUTPUT" || exit 1
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            shasum -a 256 "$OUTPUT" > SHA256SUMS
-          else
-            sha256sum "$OUTPUT" > SHA256SUMS
-          fi
+          for file in "$OUTPUT" $(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN"); do
+            test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              shasum -a 256 "$file" >> SHA256SUMS
+            else
+              sha256sum "$file" >> SHA256SUMS
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web-${{ matrix.output }}
-          path: |
-            ${{ runner.temp }}/dist/${{ matrix.output }}
-            ${{ runner.temp }}/dist/SHA256SUMS
+          path: ${{ runner.temp }}/dist/
           if-no-files-found: error
           retention-days: 2
           overwrite: true
@@ -98,28 +123,41 @@ jobs:
 
           def artifacts(plan):
               root = Path('incoming')
-              expected = {plan['profile'] + '-' + name for name in plan['outputs']}
-              # download-artifact v8 extrai um único artefato diretamente no destino.
+              links = plan.get('companions', {})
+              groups = {name: [name] for name in plan['outputs'] if name not in links}
+              for child, parent in links.items():
+                  groups[parent].append(child)
+              expected = {plan['profile'] + '-' + name for name in groups}
               if len(expected) > 1:
                   require({p.name for p in root.iterdir()} == expected, 'Matriz incompleta ou inesperada')
               files = {}
-              for name in plan['outputs']:
-                  folder = root if len(expected) == 1 else root / (plan['profile'] + '-' + name)
+              for primary, names in groups.items():
+                  folder = root if len(expected) == 1 else root / (plan['profile'] + '-' + primary)
                   require(not folder.is_symlink() and
-                          {p.name for p in folder.iterdir()} == {name, 'SHA256SUMS'},
+                          {p.name for p in folder.iterdir()} == set(names) | {'SHA256SUMS'},
                           'Conteúdo inesperado')
-                  payload = folder / name
-                  require(payload.is_file() and not payload.is_symlink() and payload.stat().st_size,
-                          'Arquivo inválido')
-                  digest = sha256(payload)
-                  # Git Bash no Windows usa o marcador binário de sha256sum.
-                  checksum = (folder / 'SHA256SUMS').read_text()
-                  require(checksum in (f'{digest}  {name}\n', f'{digest} *{name}\n'), 'Hash divergente')
-                  files[name] = payload
+                  sums = folder / 'SHA256SUMS'
+                  require(sums.is_file() and not sums.is_symlink(), 'Lista inválida')
+                  lines = sums.read_text().splitlines()
+                  require(len(lines) == len(names), 'Hash divergente')
+                  for name in names:
+                      payload = folder / name
+                      require(payload.is_file() and not payload.is_symlink() and payload.stat().st_size,
+                              'Arquivo inválido')
+                      digest = sha256(payload)
+                      require(any(f'{digest} {mark}{name}' in lines for mark in ' *'), 'Hash divergente')
+                      files[name] = payload
+              for name, parent in links.items():
+                  if name == parent + '.sha256':
+                      require(files[name].read_text().strip() in
+                              (sha256(files[parent]) + mark + parent for mark in ('  ', ' *')),
+                              'Hash individual divergente')
               return files
 
 
           def image_repo(plan, name):
+              if plan.get("imageLayout") == "root":
+                  return "ghcr.io/" + os.environ["GITHUB_REPOSITORY"].lower()
               return f"ghcr.io/{os.environ['GITHUB_REPOSITORY'].lower()}/{plan['id']}/{name}"
 
 
@@ -172,7 +210,7 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker pull "$IMAGE"
           docker logout ghcr.io
-      - run: make test-image COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" IMAGE="$IMAGE"
+      - run: make test-image CONTAINER_ENGINE=docker COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" IMAGE="$IMAGE"
   publish:
     needs: [validate, stage, test]
     if: >-
@@ -184,10 +222,14 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      packages: write
     env:
       PLAN: ${{ needs.validate.outputs.plan }}
       IMAGES: ${{ needs.stage.outputs.images }}
     steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -215,28 +257,41 @@ jobs:
 
           def artifacts(plan):
               root = Path('incoming')
-              expected = {plan['profile'] + '-' + name for name in plan['outputs']}
-              # download-artifact v8 extrai um único artefato diretamente no destino.
+              links = plan.get('companions', {})
+              groups = {name: [name] for name in plan['outputs'] if name not in links}
+              for child, parent in links.items():
+                  groups[parent].append(child)
+              expected = {plan['profile'] + '-' + name for name in groups}
               if len(expected) > 1:
                   require({p.name for p in root.iterdir()} == expected, 'Matriz incompleta ou inesperada')
               files = {}
-              for name in plan['outputs']:
-                  folder = root if len(expected) == 1 else root / (plan['profile'] + '-' + name)
+              for primary, names in groups.items():
+                  folder = root if len(expected) == 1 else root / (plan['profile'] + '-' + primary)
                   require(not folder.is_symlink() and
-                          {p.name for p in folder.iterdir()} == {name, 'SHA256SUMS'},
+                          {p.name for p in folder.iterdir()} == set(names) | {'SHA256SUMS'},
                           'Conteúdo inesperado')
-                  payload = folder / name
-                  require(payload.is_file() and not payload.is_symlink() and payload.stat().st_size,
-                          'Arquivo inválido')
-                  digest = sha256(payload)
-                  # Git Bash no Windows usa o marcador binário de sha256sum.
-                  checksum = (folder / 'SHA256SUMS').read_text()
-                  require(checksum in (f'{digest}  {name}\n', f'{digest} *{name}\n'), 'Hash divergente')
-                  files[name] = payload
+                  sums = folder / 'SHA256SUMS'
+                  require(sums.is_file() and not sums.is_symlink(), 'Lista inválida')
+                  lines = sums.read_text().splitlines()
+                  require(len(lines) == len(names), 'Hash divergente')
+                  for name in names:
+                      payload = folder / name
+                      require(payload.is_file() and not payload.is_symlink() and payload.stat().st_size,
+                              'Arquivo inválido')
+                      digest = sha256(payload)
+                      require(any(f'{digest} {mark}{name}' in lines for mark in ' *'), 'Hash divergente')
+                      files[name] = payload
+              for name, parent in links.items():
+                  if name == parent + '.sha256':
+                      require(files[name].read_text().strip() in
+                              (sha256(files[parent]) + mark + parent for mark in ('  ', ' *')),
+                              'Hash individual divergente')
               return files
 
 
           def image_repo(plan, name):
+              if plan.get("imageLayout") == "root":
+                  return "ghcr.io/" + os.environ["GITHUB_REPOSITORY"].lower()
               return f"ghcr.io/{os.environ['GITHUB_REPOSITORY'].lower()}/{plan['id']}/{name}"
 
 
@@ -288,6 +343,34 @@ jobs:
               return True
 
 
+          def inspect_digest(ref):
+              result = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', ref],
+                                      capture_output=True, text=True)
+              if result.returncode:
+                  require(re.search('not found|manifest unknown', result.stderr, re.I), 'Falha ao consultar GHCR')
+                  return None
+              match = re.search(r'^Digest:\s+(sha256:[a-f0-9]{64})$', result.stdout, re.M)
+              require(match, 'Digest ausente')
+              return match[1]
+
+
+          def promote(plan, images, move_latest):
+              check_images(plan, images)
+              aliases = [plan['tag']]
+              if move_latest:
+                  aliases += [plan['tag'].rsplit('.', 1)[0], plan['tag'].split('.')[0], 'latest']
+              for ref in images.values():
+                  repo, digest = ref.split('@')
+                  require(inspect_digest(repo + ':' + aliases[0]) in (None, digest), 'Tag GHCR divergente')
+              for alias in aliases:
+                  for ref in images.values():
+                      repo, digest = ref.split('@')
+                      target = repo + ':' + alias
+                      subprocess.run(['docker', 'buildx', 'imagetools', 'create', '--prefer-index=false',
+                                      '-t', target, ref], check=True)
+                      require(inspect_digest(target) == digest, 'Promoção divergente')
+
+
           def publish(plan):
               env = os.environ
               require(env['GITHUB_EVENT_NAME'] == 'push' and env['GITHUB_REF'] == 'refs/tags/' + plan['tag']
@@ -329,6 +412,9 @@ jobs:
               require(uploaded == {name: 'sha256:' + digest for name, digest in sums.items()},
                       'Assets enviados divergentes')
               live_tag(plan)
+              if plan['profile'] == 'web':
+                  promote(plan, images, latest(plan, releases))
+                  live_tag(plan)
               api(endpoint, '--method', 'PATCH', body={
                   'draft': False, 'make_latest': 'true' if latest(plan, releases) else 'false'})
 

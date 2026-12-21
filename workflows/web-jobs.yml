@@ -44,4 +44,4 @@ test:
         echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
         docker pull "$IMAGE"
         docker logout ghcr.io
-    - run: make test-image COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" IMAGE="$IMAGE"
+    - run: make test-image CONTAINER_ENGINE=docker COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" IMAGE="$IMAGE"

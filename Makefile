@@ -1,8 +1,19 @@
+.DEFAULT_GOAL := help
+.PHONY: help
+help:
+	@echo "help - Lista os alvos e seus parâmetros"
+	@echo "setup - Instala as dependências de desenvolvimento"
+	@echo "dev - Executa o projeto em desenvolvimento"
+	@echo "test - Executa os testes"
+	@echo "check - Executa testes e verificações do projeto"
+	@echo "render - Atualiza os workflows gerados"
+	@echo "build-local - Gera e verifica o artefato local sem publicar"
+	@echo "lint - Valida os workflows e a geração"
+	@echo "release-plan - Mostra o plano para TAG sem publicar"
+
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 ACTIONLINT ?= $(if $(shell command -v actionlint),actionlint,$(HOME)/go/bin/actionlint)
-.PHONY: help setup dev test check render build-local lint release-plan
-help:
-	@echo 'setup dev test check render lint build-local release-plan TAG=cli-v1.2.3'
+.PHONY: setup dev test check render build-local lint release-plan
 
 setup:
 	python3 -m venv .venv

@@ -11,8 +11,25 @@ DOWNLOAD = """- uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac065
     path: incoming"""
 BUILD = {
     'cli': '''make package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" DIST="$DIST"
-make test-package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" DIST="$DIST"''',
-    'web': '''docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f "Dockerfile.$OUTPUT" -t local:test .
+for file in "$OUTPUT" $(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN"); do
+  if [[ "$file" == "$OUTPUT.sha256" ]]; then
+    if [[ "$RUNNER_OS" == macOS ]]; then
+      (cd "$DIST" && shasum -a 256 "$OUTPUT" > "$file")
+    else
+      (cd "$DIST" && sha256sum "$OUTPUT" > "$file")
+    fi
+  fi
+  make test-package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$file" DIST="$DIST"
+done''',
+    'web': '''args=()
+if [[ -n "$PACKAGES_TOKEN" ]]; then
+  args+=(--secret "id=GITHUB_TOKEN,env=PACKAGES_TOKEN")
+fi
+if [[ "$REQUIRE_ENDPOINTS" == true ]]; then
+  test -n "$VITE_API_URL" && test -n "$VITE_WS_URL" || exit 1
+  args+=(--build-arg VITE_API_URL --build-arg VITE_WS_URL)
+fi
+docker build "${args[@]}" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$GITHUB_REF_NAME" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f "Dockerfile.$OUTPUT" -t local:test .
 docker save local:test -o "$DIST/$OUTPUT"''',
 }
 
@@ -26,13 +43,33 @@ def insert(source, label, content):
 def render():
     schema = json.dumps(json.loads(Path('schemas/delivery.schema.json').read_text()))
     validator = f'SCHEMA = {schema!r}\n' + Path('scripts/delivery.py').read_text()
-    yield 'validate', insert((TEMPLATES / 'validate.yml').read_text(), 'validator', validator)
+    validate = insert((TEMPLATES / 'validate.yml').read_text(), 'validator', validator)
+    yield 'validate', insert(validate, 'goals', Path('scripts/goals.py').read_text())
     code = Path('scripts/release.py').read_text()
     web = insert((TEMPLATES / 'web-jobs.yml').read_text(), 'download', DOWNLOAD)
     web = insert(web, 'stage', code.split('def api(')[0] + "stage(json.loads(os.environ['PLAN']))")
     for profile in BUILD:
         is_web = profile == 'web'
         source = (TEMPLATES / 'release.yml').read_text()
+        source = insert(source, 'secrets', """inputs:
+  require-endpoints:
+    type: boolean
+    default: false
+secrets:
+  packages-token:
+    required: false
+  frontend-http:
+    required: false
+  frontend-ws:
+    required: false""" if is_web else '')
+        source = insert(source, 'buildenv', """PACKAGES_TOKEN: ${{ secrets.packages-token }}
+VITE_API_URL: ${{ secrets.frontend-http }}
+VITE_WS_URL: ${{ secrets.frontend-ws }}
+REQUIRE_ENDPOINTS: ${{ inputs.require-endpoints }}""" if is_web else '')
+        source = insert(source, 'packages', 'packages: write' if is_web else '')
+        source = insert(source, 'login', """- env:
+    GH_TOKEN: ${{ github.token }}
+  run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin""" if is_web else '')
         source = insert(source, 'build', BUILD[profile])
         source = insert(source, 'download', '' if is_web else DOWNLOAD)
         source = insert(source, 'images', 'IMAGES: ${{ needs.stage.outputs.images }}' if is_web else '')

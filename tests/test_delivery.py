@@ -198,6 +198,38 @@ class Release(Fixture):
         with self.assertRaisesRegex(ValueError, 'Matriz'):
             r.artifacts(self.cli)
 
+    def test_companions(self):
+        names = ['tool', 'tool.sha256', 'skills.tar.gz']
+        plan = dict(self.cli, outputs=names, companions={n: 'tool' for n in names[1:]})
+        self.assertEqual(len(d.plan({'components': [plan]}, plan['tag'])['matrix']), 1)
+        root = Path('incoming')
+        root.mkdir()
+        for name in names:
+            (root/name).write_text(name)
+        def sums():
+            (root/'SHA256SUMS').write_text(''.join(f'{r.sha256(root/n)}  {n}\n' for n in names))
+        sums()
+        with self.assertRaisesRegex(ValueError, 'individual'):
+            r.artifacts(plan)
+        (root/'tool.sha256').write_text(r.sha256(root/'tool')+'  tool\n')
+        sums()
+        self.assertEqual(list(r.artifacts(plan)), names)
+
+    @patch.object(r, 'inspect_digest')
+    @patch.object(subprocess, 'run')
+    def test_aliases(self, run, inspect):
+        digest = 'sha256:' + 'a'*64
+        images = {n:r.image_repo(self.web, n)+'@'+digest for n in self.web['outputs']}
+        inspect.return_value = 'sha256:' + 'b'*64
+        with self.assertRaisesRegex(ValueError, 'divergente'):
+            r.promote(self.web, images, False)
+        run.assert_not_called()
+        inspect.return_value = digest
+        r.promote(self.web, images, False)
+        self.assertEqual(run.call_count, 2)
+        self.assertNotIn('latest', str(run.call_args_list))
+        self.assertEqual(r.image_repo(dict(self.web, imageLayout='root'), 'web'), 'ghcr.io/owner/repo')
+
     def test_latest(self):
         single = dict(self.cli, single=True)
         self.assertTrue(r.latest(single, []))
@@ -235,7 +267,8 @@ class Release(Fixture):
         self.assertEqual(body, {'draft': False, 'make_latest': 'false'})
         self.promoted = True
 
-    def test_publish_both(self):
+    @patch.object(r, 'promote')
+    def test_publish_both(self, promote):
         self.prepare(self.cli)
         for plan in (self.cli, self.web):
             self.promoted = False
@@ -277,7 +310,7 @@ class Workflows(unittest.TestCase):
             jobs = yaml.safe_load((ROOT / f'.github/workflows/release-{profile}.yml').read_text())['jobs']
             self.assertEqual(jobs['validate']['uses'], './.github/workflows/validate.yml')
             self.assertIn("github.event_name == 'push'", jobs['build']['if'])
-            self.assertEqual(jobs['publish']['permissions'], {'contents': 'write'})
+            self.assertEqual(jobs['publish']['permissions'], {'contents': 'write', **({'packages': 'write'} if profile == 'web' else {})})
             self.assertNotIn('permissions', jobs['build'])
             self.assertFalse(any('checkout' in step.get('uses', '') for step in jobs['publish']['steps']))
             if profile == 'web':

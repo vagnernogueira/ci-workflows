@@ -1,6 +1,7 @@
 name: Release @profile
 on:
   workflow_call:
+    # @secrets
 
 permissions:
   contents: read
@@ -29,6 +30,9 @@ jobs:
           ref: ${{ fromJSON(needs.validate.outputs.plan).sha }}
           persist-credentials: false
       - shell: bash
+        env:
+          PLAN: ${{ needs.validate.outputs.plan }}
+          # @buildenv
         run: |
           export DIST="$RUNNER_TEMP/dist"
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -37,18 +41,18 @@ jobs:
           mkdir "$DIST"
           # @build
           cd "$DIST"
-          test -f "$OUTPUT" && test -s "$OUTPUT" && test ! -L "$OUTPUT" || exit 1
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            shasum -a 256 "$OUTPUT" > SHA256SUMS
-          else
-            sha256sum "$OUTPUT" > SHA256SUMS
-          fi
+          for file in "$OUTPUT" $(jq -r --arg p "$OUTPUT" '(.companions // {}) | to_entries[] | select(.value == $p) | .key' <<< "$PLAN"); do
+            test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              shasum -a 256 "$file" >> SHA256SUMS
+            else
+              sha256sum "$file" >> SHA256SUMS
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: @profile-${{ matrix.output }}
-          path: |
-            ${{ runner.temp }}/dist/${{ matrix.output }}
-            ${{ runner.temp }}/dist/SHA256SUMS
+          path: ${{ runner.temp }}/dist/
           if-no-files-found: error
           retention-days: 2
           overwrite: true
@@ -65,10 +69,12 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      # @packages
     env:
       PLAN: ${{ needs.validate.outputs.plan }}
       # @images
     steps:
+      # @login
       # @download
       - env:
           GH_TOKEN: ${{ github.token }}

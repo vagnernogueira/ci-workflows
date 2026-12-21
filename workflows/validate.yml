@@ -40,4 +40,14 @@ jobs:
         with:
           ref: ${{ fromJSON(needs.contract.outputs.plan).sha }}
           persist-credentials: false
+      - name: Verify Make interface
+        run: |
+          make -s help > "$RUNNER_TEMP/goals"
+          python3 -I - "$RUNNER_TEMP/goals" <<'PY'
+          # @goals
+          import json, sys
+          from pathlib import Path
+          profiles = {c['profile'] for c in json.loads(Path('delivery.json').read_text())['components']}
+          check_goals(Path('Makefile').read_text(), profiles, Path(sys.argv[1]).read_text())
+          PY
       - run: make check

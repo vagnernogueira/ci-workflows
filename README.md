@@ -79,7 +79,7 @@ O workflow calcula SHA-256 por arquivo, baixa o conjunto, verifica nomes, quanti
 
 Cada saída usa Dockerfile.&lt;output&gt; com contexto na raiz. A matriz exporta imagens em arquivos Docker. Depois da conferência do conjunto, skopeo envia candidatos para ghcr.io/owner/repo/id/output com tag run-ID-TENTATIVA. Um job de leitura baixa cada imagem por digest e executa make test-image com COMPONENT, VERSION, OUTPUT e IMAGE. O teste deve usar a referência recebida.
 
-A promoção é a publicação de **um manifesto completo** na GitHub Release. delivery-release.json contém componente, versão, SHA, URL da execução e mapa de imagens por digest. Não há troca de aliases de imagem. Uma falha pode deixar candidatos no GHCR. Preserve os digests referenciados por releases ao aplicar políticas de limpeza.
+A promoção é a publicação de **um manifesto completo** na GitHub Release. delivery-release.json contém componente, versão, SHA, URL da execução e mapa de imagens por digest. A CI promove os digests testados para a tag da versão. Em componente único estável mais recente, atualiza também major, minor e latest. A troca de aliases entre imagens não é atômica. Para consumir o conjunto, use o manifesto. Uma falha pode deixar candidatos no GHCR. Preserve os digests referenciados por releases ao aplicar políticas de limpeza.
 
 ### Publicação e recuperação
 
@@ -100,3 +100,11 @@ Use `make status` para inspecionar e `make rollback REPO=conta/projeto VERSION=1
 Edite scripts/, schemas/ e os templates em workflows/. Execute `make render` e `make check`. Versione também os YAML gerados em .github/workflows/. A incorporação do código Python fixa o validador com o workflow e evita buscar scripts privados durante a execução. self-test.yml valida este repositório em PR e push na main.
 
 Os testes locais usam Git temporário, pacotes reais do exemplo e simulações de GitHub, GHCR e Compose. A execução hospedada, o acesso entre repositórios, o push de imagens e uma publicação de ponta a ponta dependem de ensaio autorizado.
+
+## Interface de entrega
+
+Execute `make help` para listar e documentar cada alvo público em uma linha `alvo - descrição`. Declare os alvos públicos na raiz e preserve as opções da tecnologia. A CI confere a saída e os alvos de cada perfil antes de `make check`.
+
+No componente CLI, declare todos os arquivos em `outputs`. Com `"companions": {"tool.sha256":"tool", "skills.tar.gz":"tool"}` a matriz chama `package` uma vez para `tool` e testa cada arquivo no mesmo runner. Gere o arquivo complementar na mesma pasta DIST. A CI gera e confere o arquivo com sufixo .sha256 associado ao principal e cria SHA256SUMS para a release. Atribua runners apenas aos principais. Arquivos independentes continuam em jobs próprios.
+
+No componente web, `"imageLayout":"root"` preserva ghcr.io/owner/repo quando há uma única imagem web. Por padrão, use o caminho por componente e saída. O caller pode enviar `packages-token` como secret para BuildKit (id GITHUB_TOKEN). Com o input `require-endpoints: true` envie também os secrets `frontend-http` e `frontend-ws`. Os endereços chegam como VITE_API_URL e VITE_WS_URL e ficam públicos no frontend. Nunca use credenciais nesses endereços. O job de publicação web requer packages write e contents write.
