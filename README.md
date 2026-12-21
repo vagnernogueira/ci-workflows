@@ -85,6 +85,8 @@ A promoção é a publicação de **um manifesto completo** na GitHub Release. d
 
 O publicador confere a tag no GitHub antes de criar o rascunho e novamente antes da promoção. Compara os digests de todos os assets enviados com os locais. Uma RC é pré-release. Apenas uma versão estável de projeto com componente único e superior às estáveis anteriores do mesmo prefixo pode mover o latest da GitHub Release. Em projetos mistos use sempre a tag explícita. A publicação é serializada por repositório.
 
+No consumidor, espere a publicação terminar antes de alterar .github/workflows/ na branch padrão, inclusive ao atualizar o SHA do caller. Se a revisão marcada acrescenta ou modifica workflows em relação à branch padrão, a [API de releases](https://docs.github.com/en/rest/releases/releases#create-a-release) pode recusar a criação ou atualização com 403 ou 404. O GITHUB_TOKEN não pode receber permissão de escrita em workflows. Confira a diferença com `git diff origin/main <tag> -- .github/workflows/` e inspecione eventuais rascunhos. Se a configuração avançou, prepare uma nova RC na revisão atual e mantenha a tag anterior intacta.
+
 Uma release ou rascunho existente bloqueia a repetição. Em falha transitória anterior ao rascunho, reexecute a execução original enquanto os artefatos estiverem disponíveis por até dois dias. Se houver rascunho, inspecione os assets, a revisão e os logs antes de decidir sobre remoção manual. Nenhum asset é substituído automaticamente. Consulte a [API de releases](https://docs.github.com/en/rest/releases/releases).
 
 ## VPS
