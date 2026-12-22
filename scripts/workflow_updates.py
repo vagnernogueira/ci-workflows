@@ -217,14 +217,25 @@ def granted(value, scope):
 
 
 def interface(data, document, central, makefile, record):
+    """Uma chamada a validate.yml e uma ao release de cada perfil, como na auditoria de behavior.py."""
     calls = record['requirements']['calls']
     profiles = {c['profile'] for c in data['components']}
-    used = set()
+    shared = {}
     for name, job in central.items():
-        workflow = job['uses'].split('@')[0].rsplit('/', 1)[1]
+        shared.setdefault(job['uses'].split('@')[0].rsplit('/', 1)[1], []).append(name)
+    for workflow, names in shared.items():
         if workflow not in calls:
-            raise Migrate(f'{name} usa {workflow}, ausente na release alvo')
-        used.add(workflow)
+            raise Migrate(f'{names[0]} usa {workflow}, ausente na release alvo')
+        if len(names) > 1:
+            raise Migrate(f'{workflow} chamado mais de uma vez: ' + ', '.join(names))
+        if workflow.startswith('release-') and workflow[8:-4] not in profiles:
+            raise Migrate(f'{names[0]} chama {workflow} sem componente desse perfil')
+    missing = [w for w in ['validate.yml', *('release-' + p + '.yml' for p in sorted(profiles))]
+               if w not in shared]
+    if missing:
+        raise Migrate('Caller sem ' + ', '.join(missing))
+    for (workflow, (name,)) in shared.items():
+        job = central[name]
         spec, given, secrets = calls[workflow], job.get('with') or {}, job.get('secrets') or {}
         if not isinstance(given, dict) or not isinstance(secrets, dict):
             raise Migrate(f'{name}: with ou secrets fora do formato conhecido')
@@ -240,10 +251,6 @@ def interface(data, document, central, makefile, record):
             if have not in compatibility.LEVELS or (
                     compatibility.LEVELS.index(have) < compatibility.LEVELS.index(level)):
                 raise Migrate(f'{name}: permissão {scope}: {level} ausente para {workflow}')
-    missing = [w for w in ['validate.yml', *('release-' + p + '.yml' for p in sorted(profiles))]
-               if w not in used]
-    if missing:
-        raise Migrate('Caller sem ' + ', '.join(missing))
     try:
         goals.check_goals((makefile or b'').decode('utf-8'), profiles)
     except (ValueError, UnicodeDecodeError) as error:
@@ -407,6 +414,14 @@ def text(result, record, title, others):
     return body
 
 
+def settle(result, repo, state, pr):
+    """Mesma política nas duas leituras do histórico: open, declined ou reverted encerram."""
+    result = dict(result, status=state, url=pr['html_url'], proposal=pr['version'])
+    if state == 'open':
+        result['checks'] = checks(repo, pr['head']['sha'])
+    return result
+
+
 def propose(repo, ctx, apply):
     if not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', repo):
         raise ValueError('Repositório GitHub inválido')
@@ -433,10 +448,7 @@ def propose(repo, ctx, apply):
         prs, others = history(repo, branch)
         state, pr = screen(prs, record['version'])
         if state:
-            result.update(status=state, url=pr['html_url'], proposal=pr['version'])
-            if state == 'open':
-                result['checks'] = checks(repo, pr['head']['sha'])
-            return result
+            return settle(result, repo, state, pr)
         title = f"chore(ci): ci-workflows {result['pin']['version']} → {record['version']}"
         if result['rollback']:
             title += ' (reversão)'
@@ -459,10 +471,10 @@ def propose(repo, ctx, apply):
             return dict(result, status='planned')
         if git.head('refs/heads/' + branch) != base:
             raise ValueError('A branch padrão avançou; repita a prévia')
+        # O histórico pode ter mudado desde a prévia: recusa, merge e PR aberto também param aqui.
         state, pr = screen(history(repo, branch)[0], record['version'])
-        if state == 'open':
-            return dict(result, status='open', url=pr['html_url'], proposal=pr['version'],
-                        checks=checks(repo, pr['head']['sha']))
+        if state:
+            return dict(settle(result, repo, state, pr), changed=True)
         if not commit:
             commit = git.commit(tree, base, title)
             git.push(commit, ref)
