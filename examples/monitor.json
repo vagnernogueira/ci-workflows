@@ -1,0 +1,27 @@
+{
+  "alerts": {
+    "enabled": false,
+    "external": false,
+    "smtp": {
+      "host": "127.0.0.1",
+      "port": 2525,
+      "security": "none",
+      "from": "project-monitor@localhost",
+      "to": ["ops@localhost"]
+    }
+  },
+  "signal": {
+    "enabled": false,
+    "external": false,
+    "urls": {
+      "audit": "http://127.0.0.1:8025/ping/audit",
+      "node-updates": "http://127.0.0.1:8025/ping/node-updates",
+      "check": "http://127.0.0.1:8025/ping/check"
+    }
+  },
+  "jobs": {
+    "audit": {"tolerance_minutes": 30},
+    "node-updates": {"tolerance_minutes": 30}
+  },
+  "reminder_hours": 24
+}
