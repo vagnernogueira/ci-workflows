@@ -13,9 +13,9 @@ import tempfile
 import yaml
 
 if __package__:
-    from . import delivery, goals
+    from . import delivery, goals, installations
 else:
-    import delivery, goals, release
+    import delivery, goals, installations, release
 
 
 def command(*args):
@@ -112,7 +112,7 @@ def published(repo, component, version, containers, single):
                 raise ValueError('Contêiner inativo ou digest divergente em '+output)
 
 
-def inspect_repo(repo, config, pin):
+def inspect_repo(repo, config, pin, installed=None):
     head = api(repo, 'commits/HEAD')['sha']
     paths = {item['path'] for item in api(repo, 'git/trees/'+head+'?recursive=1')['tree']}
     def read(file):
@@ -133,13 +133,17 @@ def inspect_repo(repo, config, pin):
         findings.append('package.json na raiz sem nodeVersion no contrato')
     if 'nodeVersion' in data and 'nodeUpdates' not in data:
         findings.append('Defina nodeUpdates explicitamente (manual, patch ou minor)')
+    current = {}
     for component in data['components']:
-        version = read('versions/'+component['id']+'.txt').strip()
+        version = current[component['id']] = read('versions/'+component['id']+'.txt').strip()
         try:
             published(repo, component, version, config.get('containers',{}), len(data['components']) == 1)
         except Exception as error:
             findings.append(f"{component['id']} {version} - {error}")
-    return findings
+    items = installations.audit(repo, config.get('installation'), data, current)
+    if installed is not None:
+        installed.extend(items)
+    return findings + [i['reason'] for i in installations.failures(items)]
 
 
 def local_builds():
@@ -153,10 +157,11 @@ def main():
     parser.add_argument('fleet',type=Path)
     config = json.loads(parser.parse_args().fleet.read_text())
     pin = api('vagnernogueira/ci-workflows','commits/main')['sha']
-    report = {'pin':pin, 'projects':{}, 'builds':[]}
+    report = {'pin':pin, 'projects':{}, 'installations':{}, 'builds':[]}
     failed = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        tasks = {name:pool.submit(inspect_repo,name,options,pin) for name,options in config['projects'].items()}
+        tasks = {name:pool.submit(inspect_repo,name,options,pin,report['installations'].setdefault(name,[]))
+                 for name,options in config['projects'].items()}
         for name, task in tasks.items():
             try:
                 issues = task.result()
