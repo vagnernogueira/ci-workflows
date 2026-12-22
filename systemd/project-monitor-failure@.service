@@ -1,0 +1,11 @@
+[Unit]
+Description=Record the failure of %i for the delivery monitor
+
+[Service]
+Type=oneshot
+Environment=TMPDIR=%h/tmp/project-monitor
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=5min
+ExecStartPre=/usr/bin/mkdir -p %h/tmp/project-monitor
+ExecStart=/usr/bin/python3 -EsB %h/.local/share/project-monitor/monitor.py on-failure %i

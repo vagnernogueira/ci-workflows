@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 from urllib.request import urlopen
 
 if __package__:
@@ -15,6 +16,8 @@ else:
     import delivery
 
 PREFIX = 'automation/node-'
+# Branch automática: automation/node-X.Y.Z ou, com histórico incompatível, -<12 hex da base>.
+AUTOMATIC = re.compile(re.escape(PREFIX) + r'(\d+\.\d+\.\d+)(?:-[0-9a-f]{12})?')
 INDEX = 'https://nodejs.org/dist/index.json'
 TARGETS = {'ubuntu-24.04': ('linux', 'x64'), 'macos-15': ('darwin', 'arm64'),
            'windows-2025': ('win32', 'x64')}
@@ -105,16 +108,15 @@ def propose(repo, available, apply):
     result = {'current': old, 'target': new}
     if not new:
         return dict(result, status='current')
-    ref = PREFIX + new
-    owner = repo.split('/')[0]
-    prs = api(base + '/pulls?state=open&per_page=100', pages=True)
-    for pr in prs:
-        if pr['head']['ref'].startswith(PREFIX) and pr['head']['repo'] and (
-                pr['head']['repo']['full_name'].lower() == repo.lower()):
-            return dict(result, status='open', url=pr['html_url'])
-    prior = api(base + f'/pulls?state=closed&head={owner}:{ref}')
-    if prior:
-        return dict(result, status='closed', url=prior[0]['html_url'])
+    prs = history(base, repo, branch)
+    opened = next((pr for pr in prs if pr['state'] == 'open'), None)
+    if opened:
+        return dict(result, status='open', url=opened['html_url'])
+    last = next((pr for pr in prs if pr['version'] == new), None)
+    if last and not last.get('merged_at'):
+        return dict(result, status='closed', url=last['html_url'])
+    if last:
+        result['reverted'] = last['html_url']
     changed = replacement(text, contract, new)
     kind = 'patch' if semver(old)[:2] == semver(new)[:2] else 'minor'
     title = f'chore(node): {old} → {new} ({kind})'
@@ -123,20 +125,20 @@ def propose(repo, available, apply):
             f'[Distribuições oficiais]({INDEX})\n\n'
             'Confira os testes e os pacotes ou imagens na CI antes de integrar. '
             'A publicação continua reservada à tag do projeto.')
-    refs = api(base + '/git/matching-refs/heads/' + ref)
-    existing = next((r for r in refs if r['ref'] == 'refs/heads/' + ref), None)
-    if existing:
-        commit = api(base + '/git/commits/' + existing['object']['sha'])
-        if [p['sha'] for p in commit['parents']] != [head['sha']] or commit['message'] != title:
-            raise ValueError('Existing branch has different history, inspect ' + ref)
-        diff = api(base + '/compare/' + head['sha'] + '...' + commit['sha'])
-        content = api(base + '/contents/delivery.json?ref=' + commit['sha'])
-        if ([f['filename'] for f in diff['files']] != ['delivery.json']
-                or base64.b64decode(content['content']).decode() != changed):
-            raise ValueError('Unexpected changes on ' + ref)
+    if last:
+        body += (f'\n\nA proposta anterior para {new} foi integrada e depois revertida '
+                 f'({last["html_url"]}). A elegibilidade foi recalculada sobre a branch padrão atual.')
+    for ref in (PREFIX + new, PREFIX + new + '-' + head['sha'][:12]):
+        state = branch_state(base, ref, head['sha'], title, changed)
+        if state != 'foreign':
+            break
+        result.setdefault('skipped', []).append(ref)
+    else:
+        raise ValueError('Automatic branches have different history, inspect ' + PREFIX + new)
+    result['branch'] = ref
     if not apply:
         return dict(result, status='planned', kind=kind)
-    if not existing:
+    if state == 'absent':
         tree = api(base + '/git/trees', {'base_tree': head['commit']['tree']['sha'], 'tree': [
             {'path': 'delivery.json', 'mode': '100644', 'type': 'blob', 'content': changed}]})
         commit = api(base + '/git/commits', {'message': title, 'tree': tree['sha'],
@@ -148,17 +150,82 @@ def propose(repo, available, apply):
     return dict(result, status='created', url=pr['html_url'])
 
 
-def main():
+def history(base, repo, branch):
+    """PRs automáticos do próprio repositório para a branch padrão, do mais recente ao mais antigo."""
+    rows = api(base + '/pulls?state=all&sort=created&direction=desc&per_page=100&base='
+               + quote(branch, safe=''), pages=True)
+    relevant = []
+    for pr in rows:
+        match = AUTOMATIC.fullmatch(pr['head']['ref'])
+        origin = pr['head']['repo']
+        if (match and origin and origin['full_name'].lower() == repo.lower()
+                and pr['base']['ref'] == branch):
+            relevant.append(dict(pr, version=match[1]))
+    return sorted(relevant, key=lambda pr: pr['number'], reverse=True)
+
+
+def branch_state(base, ref, head, title, changed):
+    """absent, reusable (mesma proposta sobre a base atual) ou foreign (nunca sobrescrita)."""
+    refs = api(base + '/git/matching-refs/heads/' + ref)
+    existing = next((r for r in refs if r['ref'] == 'refs/heads/' + ref), None)
+    if not existing:
+        return 'absent'
+    commit = api(base + '/git/commits/' + existing['object']['sha'])
+    if [p['sha'] for p in commit['parents']] != [head] or commit['message'] != title:
+        return 'foreign'
+    diff = api(base + '/compare/' + head + '...' + commit['sha'])
+    content = api(base + '/contents/delivery.json?ref=' + commit['sha'])
+    if ([f['filename'] for f in diff['files']] != ['delivery.json']
+            or base64.b64decode(content['content']).decode() != changed):
+        return 'foreign'
+    return 'reusable'
+
+
+def inventory(path):
+    """Projetos do inventário. Falha inteira só quando o arquivo não pode ser lido."""
+    try:
+        projects = json.loads(path.read_text(encoding='utf-8'))['projects']
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f'{type(exc).__name__}: {exc}') from exc
+    if not isinstance(projects, dict):
+        raise ValueError('projects deve ser um objeto')
+    return projects
+
+
+def option_problem(options):
+    if not isinstance(options, dict):
+        return 'Opções do projeto devem ser um objeto'
+    if not isinstance(options.get('pending', False), bool):
+        return 'pending deve ser true ou false'
+    return None
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('fleet', type=Path)
     parser.add_argument('--apply', action='store_true')
-    args = parser.parse_args()
-    projects = json.loads(args.fleet.read_text())['projects']
-    available = releases()
+    args = parser.parse_args(argv)
+    try:
+        projects = inventory(args.fleet)
+    except ValueError as exc:
+        print(json.dumps({'inventory': 'unreadable', 'reason': str(exc)}, ensure_ascii=False))
+        return 2
     results = {}
     for repo, options in projects.items():
-        if options.get('pending'):
+        problem = option_problem(options)
+        if problem:
+            results[repo] = {'status': 'error', 'reason': problem}
+        elif options.get('pending'):
             results[repo] = {'status': 'pending'}
+    if len(results) < len(projects):
+        try:
+            available = releases()
+        except Exception as exc:
+            print(json.dumps({'sources': 'unavailable', 'reason': str(exc), 'projects': results},
+                             indent=2, ensure_ascii=False))
+            return 3
+    for repo in projects:
+        if repo in results:
             continue
         try:
             results[repo] = propose(repo, available, args.apply)

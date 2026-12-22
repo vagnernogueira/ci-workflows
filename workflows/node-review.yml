@@ -32,9 +32,7 @@ node-review:
           if [[ -n "$name" ]]; then files+=("$name"); fi
         done <<< "$COMPANIONS"
         # @build
-        for file in "${files[@]}"; do
-          test -s "$DIST/$file" && test ! -L "$DIST/$file" || exit 1
-        done
+        # @files
     - name: Test local image without publishing
       if: matrix.profile == 'web'
       shell: bash
@@ -42,8 +40,11 @@ node-review:
         PACKAGES_TOKEN: ${{ secrets.packages-token }}
       run: |
         args=()
+        if [[ -n "${NODE_VERSION:-}" ]]; then
+          args+=(--build-arg "NODE_VERSION=$NODE_VERSION")
+        fi
         if [[ -n "$PACKAGES_TOKEN" ]]; then
           args+=(--secret "id=GITHUB_TOKEN,env=PACKAGES_TOKEN")
         fi
-        docker build "${args[@]}" --build-arg "NODE_VERSION=$NODE_VERSION" -f "Dockerfile.$OUTPUT" -t local:review .
+        docker build "${args[@]}" -f "Dockerfile.$OUTPUT" -t local:review .
         make test-image CONTAINER_ENGINE=docker COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$OUTPUT" IMAGE=local:review

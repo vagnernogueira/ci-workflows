@@ -87,7 +87,7 @@ O publicador confere a tag no GitHub antes de criar o rascunho e novamente antes
 
 No consumidor, espere a publicação terminar antes de alterar .github/workflows/ na branch padrão, inclusive ao atualizar o SHA do caller. Se a revisão marcada acrescenta ou modifica workflows em relação à branch padrão, a [API de releases](https://docs.github.com/en/rest/releases/releases#create-a-release) pode recusar a criação ou atualização com 403 ou 404. O GITHUB_TOKEN não pode receber permissão de escrita em workflows. Confira a diferença com `git diff origin/main <tag> -- .github/workflows/` e inspecione eventuais rascunhos. Se a configuração avançou, prepare uma nova RC na revisão atual e mantenha a tag anterior intacta.
 
-Uma release ou rascunho existente bloqueia a repetição. Em falha transitória anterior ao rascunho, reexecute a execução original enquanto os artefatos estiverem disponíveis por até dois dias. Se houver rascunho, inspecione os assets, a revisão e os logs antes de decidir sobre remoção manual. Nenhum asset é substituído automaticamente. Consulte a [API de releases](https://docs.github.com/en/rest/releases/releases).
+Antes de qualquer escrita na release, o publicador grava e persiste como artefato do Actions a evidência da tentativa, com plano, manifesto, hashes dos assets e digests das imagens. O rascunho leva um marcador com run, tentativa original e hash dessa evidência. Uma publicação interrompida só é retomada ao reexecutar os jobs com falha da execução original da tag, dentro de 48 horas e enquanto os artefatos de build existirem: a tentativa confere evidência, marcador, autor `github-actions[bot]`, `target_commitish` e assets, envia só o que falta e promove. Release publicada, outra execução, rascunho sem marcador, tag movida ou recompilação bloqueiam sem apagar nem substituir nada. Siga o [guia de retomada](docs/recovery.md) e não use "Re-run all jobs".
 
 ## VPS
 
@@ -111,15 +111,63 @@ No componente web, `"imageLayout":"root"` preserva ghcr.io/owner/repo quando há
 
 ## Governança
 
-Execute `make audit FLEET=/caminho/fleet.json` com gh autenticado para leitura dos repositórios. O auditor inspeciona a revisão remota sem executar código dos projetos. Exemplo de configuração local:
+Execute `make audit FLEET=/caminho/fleet.json` com gh autenticado para leitura dos repositórios. O auditor inspeciona a revisão remota sem executar código dos projetos. A [documentação da auditoria](docs/audit.md) descreve o inventário, a política de referências, a transição de versões, os cenários dos workflows, a verificação da CI e os códigos do relatório. Exemplo de configuração local:
 
 ```json
-{"podman":true,"projects":{"owner/app":{"containers":{"site":"app"}},"owner/cli":{"pending":true}}}
+{"podman":true,"workflow":{"target":{"sha":"7a4e8f142a06b9796cf9f5180f28ba83dec7abbd","version":"legacy"},"accepted":[]},"projects":{"owner/app":{"containers":{"site":"app"}},"owner/cli":{"pending":true}}}
 ```
 
-Registre cada novo projeto no inventário. O mapa containers associa cada saída web ao nome local. Use pending durante a migração e remova ao adotar. O relatório JSON destaca alvos, ajuda, contrato, pins, jobs locais, versões, tags, SHA, hashes fornecidos pelo GitHub, manifesto, imagens e contêineres mapeados. Para cada job especializado, documente `- delivery-exception nome-do-job - motivo técnico detalhado` fora do bloco gerenciado em AGENTS.md. O código de saída 1 indica desvio, erro de consulta ou build Podman a investigar. Pendências planejadas permanecem visíveis.
+Registre cada novo projeto no inventário. A política `workflow` define o SHA aprovado e versões anteriores aceitas com prazo; sem ela, a auditoria termina com erro de configuração. O mapa containers associa cada saída web ao nome local. Use pending durante a migração e remova ao adotar. O relatório JSON separa falhas e avisos com códigos estáveis e destaca alvos, ajuda, contrato, pins, comportamento dos workflows, execução da CI no SHA, jobs locais, versões, tags, SHA, hashes fornecidos pelo GitHub, manifesto, imagens, contêineres mapeados e rascunhos. Para cada job especializado, documente `- delivery-exception nome-do-job - motivo técnico detalhado` fora do bloco gerenciado em AGENTS.md. O código de saída 1 indica desvio, erro de consulta ou build Podman a investigar; o código 2 indica inventário inválido. Pendências planejadas permanecem visíveis.
 
 No VPS com checkout em ~/ci-workflows, use `make setup`, configure ~/.config/project-delivery/fleet.json e instale as duas unidades em systemd/ no gerenciador do usuário. Ative com `systemctl --user enable --now project-delivery-audit.timer`. Consulte `journalctl --user -u project-delivery-audit.service`. O timer verifica diariamente às 07h15 de São Paulo. A opção podman pesquisa os eventos disponíveis da conta nos últimos sete dias. Para separar histórico anterior à ativação, defina monitorFrom em ISO 8601 com fuso. Eventos não provam qual projeto iniciou o build. Confira o ID da imagem antes de atribuir responsabilidade. Não há correção, publicação nem reinício automático.
+
+### Guias e alvos vigentes
+
+| Assunto | Guia | Alvos |
+| --- | --- | --- |
+| Auditoria da frota, política de pins e transição de versões | [docs/audit.md](docs/audit.md) | `make audit FLEET=...` |
+| Instalações do VPS comparadas com as releases | [docs/installations.md](docs/installations.md) | `make audit FLEET=...` (campo `installation`) |
+| Pins de ci-workflows nos consumidores e registro de compatibilidade | [docs/workflow-updates.md](docs/workflow-updates.md) | `make workflow-updates FLEET=... [REPOS=...]`, `make workflow-prs FLEET=... REPOS=...` |
+| Atualização de Node.js, matriz de PRs e `allow-node-removal` | [docs/node-review.md](docs/node-review.md) | `make node-updates FLEET=...`, `make node-prs FLEET=...`, `make install-node-updates` |
+| Monitoramento das rotinas e avisos | [docs/monitoring.md](docs/monitoring.md) | `make monitor-status`, `make monitor-check`, `make monitor-receiver`, `make install-monitor` |
+| Retomada de publicação por tag | [docs/recovery.md](docs/recovery.md) | Reexecução dos jobs com falha no Actions |
+
+As prévias (`audit`, `node-updates`, `workflow-updates`, `monitor-status`) só leem. Os alvos `node-prs` e `workflow-prs` abrem PRs nos consumidores, e os alvos `install-*` alteram unidades do systemd do usuário. Use todos eles a partir do checkout `~/ci-workflows` sincronizado com a main.
+
+### Registro de compatibilidade e primeira homologação
+
+Cada versão homologada de ci-workflows é uma tag estável `vX.Y.Z` cuja release traz o asset `delivery-compatibility.json`. O registro diz com que contrato, skill project-delivery, workflows, inputs, secrets e permissões a versão é compatível, e quais pins legados podem migrar para ela até um prazo. `scripts/compatibility.py` gera e valida o registro, e `scripts/workflow_updates.py` só propõe PRs para um alvo com registro publicado e conferido. Os campos estão em [docs/workflow-updates.md](docs/workflow-updates.md#registro-de-compatibilidade).
+
+A primeira homologação sai do pin `legacy` (`7a4e8f142a06b9796cf9f5180f28ba83dec7abbd`), usado pelos seis consumidores atuais:
+
+1. Integre a revisão candidata na main e confirme o self-test nela. Anote o SHA completo.
+2. Gere e valide o registro sem escrever no GitHub. `--caller-change-review` só entra com a prova: `MATRIX_RUN` é a execução, nesta revisão, em que um PR que só troca o SHA do caller rodou os jobs `node-review`. Sem essa prova o campo fica `false` e os consumidores Node ficam `blocked`, salvo `with.all-node-prs: true`.
+
+   ```sh
+   review=()
+   if [ -n "${MATRIX_RUN:-}" ]; then
+     review=(--caller-change-review --evidence "caller-review=$MATRIX_RUN")
+   fi
+   .venv/bin/python scripts/compatibility.py generate --version v1.0.0 --sha "$SHA" \
+     --skill-commit "$SKILL" --skill-repo ~/agent-skills \
+     --accepted "legacy=7a4e8f142a06b9796cf9f5180f28ba83dec7abbd@2027-01-31T00:00:00Z" \
+     --evidence self-test=https://github.com/vagnernogueira/ci-workflows/actions/runs/ID \
+     "${review[@]}" > "$HOME/tmp/homologacao/delivery-compatibility.json"
+   .venv/bin/python scripts/compatibility.py validate "$HOME/tmp/homologacao/delivery-compatibility.json" \
+     --version v1.0.0 --sha "$SHA" --git
+   ```
+
+3. Confira a aplicabilidade antes de publicar: rode a prévia com o registro local e uma cópia temporária do inventário cujo `workflow` já aponte para o alvo novo, sem tocar o inventário real.
+
+   ```sh
+   .venv/bin/python scripts/workflow_updates.py "$HOME/tmp/homologacao/fleet.json" \
+     --record "$HOME/tmp/homologacao/delivery-compatibility.json"
+   ```
+
+4. Com autorização própria, crie a tag `v1.0.0` no SHA e publique a release estável com o registro como asset.
+5. No inventário real, mova `workflow.target` para `{"sha": "$SHA", "version": "v1.0.0"}` e mantenha `legacy` em `accepted` com `until` `2027-01-31T00:00:00Z`. Atualize as cópias instaladas com `make install-node-updates` e `make install-monitor`.
+6. Rode `make workflow-updates`. Abra os PRs em ondas com `make workflow-prs REPOS=...`: primeiro llama-cli, skillctl e logzord, depois xticket, aave-cli e coingecko-cli, só após a CI completa do piloto.
+7. Aceite com uma segunda prévia sem duplicatas (`open` ou `current`) e `make audit` sem achados. Depois do prazo, remova `legacy` de `accepted`.
 
 ## Node.js por repositório
 
@@ -148,9 +196,9 @@ Em projetos Node, registre também a política na raiz do contrato. Exemplo de c
 
 A omissão equivale a `manual` por compatibilidade, mas a auditoria solicita uma escolha explícita. Sem Node, omita os dois campos. A troca de major requer uma decisão no projeto. O robô não atualiza npm, Bun, dependências ou o runtime interno de Actions.
 
-O serviço consulta [Node.js](https://nodejs.org/dist/index.json) e o [manifesto do setup-node](https://github.com/actions/node-versions/blob/main/versions-manifest.json). Escolhe a maior versão estável permitida que esteja disponível nas plataformas necessárias. Lê a branch padrão pelo GitHub, ignora entradas `pending` e altera apenas `nodeVersion` em `automation/node-X.Y.Z`. Aguarda o PR anterior e respeita o fechamento sem integração da mesma versão. Uma branch divergente exige inspeção manual. Nenhuma ação de merge, tag ou deploy faz parte do serviço.
+O serviço consulta [Node.js](https://nodejs.org/dist/index.json) e o [manifesto do setup-node](https://github.com/actions/node-versions/blob/main/versions-manifest.json). Escolhe a maior versão estável permitida que esteja disponível nas plataformas necessárias. Lê a branch padrão pelo GitHub, ignora entradas `pending` e altera apenas `nodeVersion` em `automation/node-X.Y.Z`. Considera só PRs automáticos do próprio repositório para a branch padrão. Aguarda o PR aberto anterior, respeita o fechamento sem integração da mesma versão e volta a propor uma versão integrada e depois revertida, sinalizando a reversão. Uma branch existente com histórico diferente nunca é sobrescrita: a proposta usa `automation/node-X.Y.Z-<base>`. Nenhuma ação de merge, tag ou deploy faz parte do serviço.
 
-PRs que mudam a versão ou a política executam `make check` e a matriz de pacotes nativos ou de imagens locais com os testes definidos no Makefile. Use `with.all-node-prs: true` em `validate` para executar essa matriz em todos os PRs Node. Para imagens que consomem pacotes privados, disponibilize `packages-token` em `validate` somente em PRs internos confiáveis. As imagens e os pacotes desses testes ficam nos runners. A publicação permanece exclusiva das tags.
+PRs que adotam Node, mudam a versão ou a política ou alteram `.github/workflows/delivery.yml` executam `make check` e a matriz de pacotes nativos ou de imagens locais com os testes definidos no Makefile. Use `with.all-node-prs: true` em `validate` para executar essa matriz em todos os PRs Node. A remoção de `nodeVersion` é recusada, salvo migração explícita com o sinal temporário `allow-node-removal` no caller, retirado após a integração. Veja o [guia da revisão Node](docs/node-review.md). Para imagens que consomem pacotes privados, disponibilize `packages-token` em `validate` somente em PRs internos confiáveis. As imagens e os pacotes desses testes ficam nos runners. A publicação permanece exclusiva das tags.
 
 ### Operação no VPS
 
@@ -165,4 +213,4 @@ journalctl --user -u project-node-updates.service -n 60
 systemctl --user list-timers project-node-updates.timer
 ```
 
-O instalador copia a revisão para `~/.local/share/project-node-updates`. Reinstale após mudanças no serviço, no validador ou no schema. O timer persistente executa diariamente às 06h15 de São Paulo. Mantenha a sessão de usuário systemd disponível após logout. Para pausar a frota, use `systemctl --user disable --now project-node-updates.timer`. Para um só projeto, escolha `manual` no contrato. `make node-prs FLEET=...` aplica a rotina sob demanda, inclusive em um inventário isolado. Falhas são registradas e a execução termina com erro, sem impedir a verificação dos demais projetos quando a falha for local a um deles.
+O instalador copia a revisão para `~/.local/share/project-node-updates`. Reinstale após mudanças no serviço, no validador ou no schema. O timer persistente executa diariamente às 06h15 de São Paulo. Mantenha a sessão de usuário systemd disponível após logout. Para pausar a frota, use `systemctl --user disable --now project-node-updates.timer`. Para um só projeto, escolha `manual` no contrato. `make node-prs FLEET=...` aplica a rotina sob demanda, inclusive em um inventário isolado. Falhas e opções inválidas de um projeto são registradas e a execução termina com código 1, sem impedir a verificação dos demais. Inventário ilegível termina com código 2 e fontes globais indisponíveis com 3.

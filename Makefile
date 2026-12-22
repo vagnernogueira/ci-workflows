@@ -5,7 +5,13 @@ help:
 	@echo "node-updates - Mostra as propostas Node.js para FLEET"
 	@echo "node-prs - Abre os PRs elegiveis em FLEET"
 	@echo "install-node-updates - Instala o agendamento na conta do VPS"
+	@echo "workflow-updates - Mostra as propostas de pin de ci-workflows para FLEET, com REPOS opcional"
+	@echo "workflow-prs - Abre os PRs de pin para os REPOS escolhidos em FLEET"
 	@echo "audit - Audita as entregas configuradas em FLEET"
+	@echo "monitor-status - Mostra execuções, durações, incidentes e fila de avisos"
+	@echo "monitor-check - Verifica execuções atrasadas ou ausentes e reenvia avisos pendentes"
+	@echo "monitor-receiver - Inicia o receptor isolado em loopback (HTTP_PORT, SMTP_PORT)"
+	@echo "install-monitor - Instala a camada de monitoramento na conta do VPS"
 	@echo "setup - Instala as dependências de desenvolvimento"
 	@echo "dev - Executa o projeto em desenvolvimento"
 	@echo "test - Executa os testes"
@@ -58,3 +64,25 @@ node-prs:
 
 install-node-updates:
 	bash scripts/install-node-updates.sh
+
+HTTP_PORT ?= 8025
+SMTP_PORT ?= 2525
+.PHONY: monitor-status monitor-check monitor-receiver install-monitor
+monitor-status:
+	$(PYTHON) scripts/monitor.py status
+
+monitor-check:
+	$(PYTHON) scripts/monitor.py check
+
+monitor-receiver:
+	$(PYTHON) scripts/monitor_receiver.py --http-port "$(HTTP_PORT)" --smtp-port "$(SMTP_PORT)"
+
+install-monitor:
+	bash scripts/install-monitor.sh
+
+.PHONY: workflow-updates workflow-prs
+workflow-updates:
+	$(PYTHON) scripts/workflow_updates.py "$(FLEET)" $(foreach repo,$(REPOS),--repo $(repo))
+
+workflow-prs:
+	$(PYTHON) scripts/workflow_updates.py "$(FLEET)" --apply $(foreach repo,$(REPOS),--repo $(repo))
