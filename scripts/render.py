@@ -35,6 +35,13 @@ fi
 docker build "${args[@]}" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$GITHUB_REF_NAME" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f "Dockerfile.$OUTPUT" -t local:test .
 docker save local:test -o "$DIST/$OUTPUT"''',
 }
+# Toda saída e companheiro precisa ser arquivo regular, não vazio e sem link simbólico.
+FILES = '''for file in "${files[@]}"; do
+  if [[ -L "$DIST/$file" || ! -f "$DIST/$file" || ! -s "$DIST/$file" ]]; then
+    echo "::error::Arquivo ausente, vazio, link ou não regular: $file"
+    exit 1
+  fi
+done'''
 
 
 def insert(source, label, content):
@@ -54,7 +61,8 @@ def render():
     validate = insert((TEMPLATES / 'validate.yml').read_text(), 'validator', validator)
     validate = setup_node(insert(validate, 'goals', Path('scripts/goals.py').read_text()), 'contract')
     review = setup_node((TEMPLATES / 'node-review.yml').read_text(), 'contract')
-    yield 'validate', insert(validate, 'review', insert(review, 'build', BUILD['cli']))
+    review = insert(insert(review, 'build', BUILD['cli']), 'files', FILES)
+    yield 'validate', insert(validate, 'review', review)
     code = Path('scripts/release.py').read_text()
     web = insert((TEMPLATES / 'web-jobs.yml').read_text(), 'download', DOWNLOAD)
     web = insert(setup_node(web), 'stage', code.split('def api(')[0] + "stage(json.loads(os.environ['PLAN']))")
@@ -81,6 +89,7 @@ REQUIRE_ENDPOINTS: ${{ inputs.require-endpoints }}""" if is_web else '')
     GH_TOKEN: ${{ github.token }}
   run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin""" if is_web else '')
         source = insert(source, 'build', BUILD[profile])
+        source = insert(source, 'files', FILES)
         source = insert(source, 'download', '' if is_web else DOWNLOAD)
         source = insert(source, 'images', 'IMAGES: ${{ needs.stage.outputs.images }}' if is_web else '')
         source = insert(source, 'webjobs', web if is_web else '')

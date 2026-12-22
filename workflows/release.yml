@@ -46,9 +46,9 @@ jobs:
             if [[ -n "$name" ]]; then files+=("$name"); fi
           done <<< "$companions"
           # @build
+          # @files
           cd "$DIST"
           for file in "${files[@]}"; do
-            test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1
             if [[ "$RUNNER_OS" == macOS ]]; then
               shasum -a 256 "$file" >> SHA256SUMS
             else

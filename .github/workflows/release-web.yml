@@ -86,9 +86,14 @@ jobs:
           fi
           docker build "${args[@]}" --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$GITHUB_REF_NAME" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f "Dockerfile.$OUTPUT" -t local:test .
           docker save local:test -o "$DIST/$OUTPUT"
+          for file in "${files[@]}"; do
+            if [[ -L "$DIST/$file" || ! -f "$DIST/$file" || ! -s "$DIST/$file" ]]; then
+              echo "::error::Arquivo ausente, vazio, link ou não regular: $file"
+              exit 1
+            fi
+          done
           cd "$DIST"
           for file in "${files[@]}"; do
-            test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1
             if [[ "$RUNNER_OS" == macOS ]]; then
               shasum -a 256 "$file" >> SHA256SUMS
             else

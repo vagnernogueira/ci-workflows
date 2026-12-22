@@ -71,9 +71,14 @@ jobs:
             fi
             make test-package COMPONENT="$COMPONENT" VERSION="$VERSION" OUTPUT="$file" DIST="$DIST"
           done
+          for file in "${files[@]}"; do
+            if [[ -L "$DIST/$file" || ! -f "$DIST/$file" || ! -s "$DIST/$file" ]]; then
+              echo "::error::Arquivo ausente, vazio, link ou não regular: $file"
+              exit 1
+            fi
+          done
           cd "$DIST"
           for file in "${files[@]}"; do
-            test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1
             if [[ "$RUNNER_OS" == macOS ]]; then
               shasum -a 256 "$file" >> SHA256SUMS
             else

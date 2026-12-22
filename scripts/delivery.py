@@ -86,10 +86,10 @@ def verify(data, event, ref, sha, default):
     return {**result, 'sha': sha, 'single': len(data['components']) == 1}
 
 
-def node_review(data, previous, always=False):
-    if not data.get('nodeVersion') or (not always and
-            all(data.get(k) == previous.get(k) for k in ('nodeVersion', 'nodeUpdates'))):
-        return {}
+CALLER = '.github/workflows/delivery.yml'
+
+
+def review_rows(data):
     rows = []
     for component in data['components']:
         path = Path('versions', component['id'] + '.txt')
@@ -102,7 +102,52 @@ def node_review(data, previous, always=False):
                      if primary == job['output']]
             rows.append(dict(job, component=component['id'], profile=component['profile'],
                              version=version, companions='\n'.join(extra)))
-    return {'review': rows}
+    return rows
+
+
+def node_review(data, previous, always=False):
+    if not data.get('nodeVersion') or (not always and
+            all(data.get(k) == previous.get(k) for k in ('nodeVersion', 'nodeUpdates'))):
+        return {}
+    return {'review': review_rows(data)}
+
+
+def pr_review(data, previous, all_prs=False, caller_changed=False, removal=''):
+    """Compara o contrato do PR com a base. Remover Node exige o sinal allow-node-removal."""
+    removed = bool(previous.get('nodeVersion')) and not data.get('nodeVersion')
+    if removal:
+        if not removed:
+            raise ValueError('allow-node-removal sem remoção de nodeVersion na base do PR; '
+                             'retire o sinal do caller')
+        reason = removal.strip()
+        if not re.fullmatch(r'\S[^\r\n]{19,499}', reason):
+            raise ValueError('allow-node-removal exige justificativa de 20 a 500 caracteres em uma linha')
+        if all_prs:
+            raise ValueError('Retire all-node-prs do caller na remoção de nodeVersion')
+        return {'review': review_rows(data), 'nodeRemoval': reason}
+    if removed:
+        raise ValueError('Remoção implícita de nodeVersion recusada; '
+                         'veja allow-node-removal em docs/node-review.md')
+    return node_review(data, previous, all_prs or caller_changed)
+
+
+def tracked(revision, path):
+    return git('ls-tree', revision, '--', path)
+
+
+def pull_request(data, base, sha, env):
+    if not re.fullmatch('[0-9a-f]{40}', base):
+        raise ValueError('Invalid PR base')
+    try:
+        previous = json.loads(git('show', base + ':delivery.json')) if tracked(
+            base, 'delivery.json') else {}
+    except ValueError:
+        previous = {}  # Base ilegível não comprova Node; o PR que a corrige segue as regras de adoção.
+    if not isinstance(previous, dict):
+        previous = {}
+    return pr_review(data, previous, env.get('ALL_NODE_PRS') == 'true',
+                     tracked(base, CALLER) != tracked(sha, CALLER),
+                     env.get('ALLOW_NODE_REMOVAL', ''))
 
 
 def main():
@@ -116,13 +161,8 @@ def main():
         env = os.environ
         result = verify(data, env['GITHUB_EVENT_NAME'], env['GITHUB_REF'],
                         env['GITHUB_SHA'], env['DEFAULT_BRANCH'])
-        if env['GITHUB_EVENT_NAME'] == 'pull_request' and data.get('nodeVersion'):
-            base = env['PR_BASE']
-            if not re.fullmatch('[0-9a-f]{40}', base):
-                raise ValueError('Invalid PR base')
-            previous = json.loads(git('show', base + ':delivery.json')) if git(
-                'ls-tree', '--name-only', base, '--', 'delivery.json') else {}
-            result.update(node_review(data, previous, env.get('ALL_NODE_PRS') == 'true'))
+        if env['GITHUB_EVENT_NAME'] == 'pull_request':
+            result.update(pull_request(data, env['PR_BASE'], result['sha'], env))
         with open(env['GITHUB_OUTPUT'], 'a') as out:
             print('plan=' + json.dumps(result, separators=(',', ':')), file=out)
     elif args.command == 'plan' and args.tag:
