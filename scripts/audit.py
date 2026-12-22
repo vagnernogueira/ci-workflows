@@ -13,18 +13,19 @@ import tempfile
 from urllib.parse import quote
 
 if __package__:
-    from . import behavior, delivery, goals, policy
+    from . import behavior, delivery, goals, installations, policy
 else:
-    import behavior, delivery, goals, policy, release
+    import behavior, delivery, goals, installations, policy, release
 
 REPO = re.compile(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+')
 CONTAINER = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 FLEET_KEYS = {'podman', 'projects', 'monitorFrom', 'workflow', 'ciGraceMinutes'}
-PROJECT_OPTIONS = {'pending', 'containers'}
+PROJECT_OPTIONS = {'pending', 'containers', 'installation'}
 GRACE = 30
 # Códigos estáveis do relatório. A severidade de cada código é fixa.
 CODES = {
     **policy.CODES,
+    **installations.CODES,
     'CONFIG_INVALID': 'failure',
     'FLEET_OPTION_INVALID': 'failure',
     'PROJECT_ERROR': 'failure',
@@ -334,13 +335,18 @@ def audit_repo(repo, options, pins, now=None, grace=timedelta(minutes=GRACE)):
     web = {o for c in data['components'] if c['profile'] == 'web' for o in c['outputs']}
     for output in sorted(set(options.get('containers', {})) - web):
         items.append(behavior.note('FLEET_OPTION_INVALID', f'containers.{output} não corresponde a uma saída web'))
+    current = {}
     for component in data['components']:
-        version = read('versions/'+component['id']+'.txt').strip()
+        version = current[component['id']] = read('versions/'+component['id']+'.txt').strip()
         try:
             published(repo, component, version, options.get('containers',{}), len(data['components']) == 1)
         except Exception as error:
             items.append(behavior.note('RELEASE_INVALID', f"{component['id']} {version} - {error}",
                                        component=component['id'], version=version))
+    try:
+        items += installations.audit(repo, options.get('installation'), data, current, now)
+    except Exception as error:
+        items.append(installations.note('INSTALL_QUERY_FAILED', f'Conferência das instalações interrompida: {error}'))
     committed = datetime.fromisoformat(meta['commit']['committer']['date'].replace('Z', '+00:00'))
     found, result['run'] = ci(repo, head, default, analysis['required'], committed, now, grace)
     items += found

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from scripts import audit, goals
 from tests import fleet
+from tests.test_installations import FakeHost
 
 NOW = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
 
@@ -129,7 +130,7 @@ class Fleet(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         path = Path(folder.name) / 'fleet.json'
-        config = dict({'projects': {name: {} for name in projects}}, **extra)
+        config = dict({'projects': {name: {'installation': []} for name in projects}}, **extra)
         if workflow is not None:
             config['workflow'] = workflow
         path.write_text(json.dumps(config))
@@ -218,8 +219,8 @@ class Fleet(unittest.TestCase):
         projects['bad name'] = {}
         workflow = {'target': {'sha': fleet.LEGACY, 'version': 'legacy'}}
         github = GitHub(projects)
-        options = {name: {} for name in projects}
-        options['owner/mixed'] = {'containers': {'frontend': 'site', 'tool.pyz': 'cli'}}
+        options = {name: {'installation': []} for name in projects}
+        options['owner/mixed'] = {'containers': {'frontend': 'site', 'tool.pyz': 'cli'}, 'installation': []}
         options['owner/cli-companion'] = {'pending': 'yes', 'other': 1}
         options['owner/cli-all-node-prs'] = {'pending': True, 'containers': {'x': '-rm'}}
         folder = tempfile.TemporaryDirectory()
@@ -300,3 +301,75 @@ class Fleet(unittest.TestCase):
              'created_at': '2026-12-01T06:00:00Z', 'age_days': 20, 'assets': [], 'url': None,
              'tag_sha_unavailable': 'Rascunho sem tag'}])
         self.assertEqual(report['results']['owner/mixed']['drafts'], [])
+
+    def test_installations(self):
+        """Instalações conferidas pelo novo leitor, com contrato, releases, CI e pending juntos."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        host = FakeHost(folder.name)
+        stale = host.root / 'bin/tool-stale'
+        stale.write_bytes(b'outra build')
+        binary = {'type': 'binary', 'path': str(host.root / 'bin/tool'), 'artifact': 'tool-linux-x64',
+                  'version': '1.0.0', 'service': 'tool.service'}
+        image = {'type': 'container', 'artifact': 'site', 'version': '1.0.0', 'container': 'site'}
+        projects = fleet.shapes()
+        for name, version in [('owner/cli-native', 'cli'), ('owner/cli-native-alt', 'cli'),
+                              ('owner/web-endpoints', 'site'), ('owner/cli-all-node-prs', 'cli')]:
+            item = projects[name]
+            projects[name] = dict(item, files=dict(item['files'], **{f'versions/{version}.txt': '1.0.0\n'}))
+        options = {name: {'installation': []} for name in projects}
+        options['owner/cli-native'] = {'installation': [binary]}
+        options['owner/cli-native-alt'] = {'installation': [
+            {k: v for k, v in binary.items() if k != 'service'} | {'path': str(stale)}]}
+        options['owner/web-endpoints'] = {'containers': {'site': 'site'}, 'installation': [image]}
+        options['owner/cli-all-node-prs'] = {'pending': True, 'installation': [dict(binary, extra=1)]}
+        options['owner/cli-companion'] = {}
+        github = GitHub(projects)
+        path = Path(folder.name) / 'fleet.json'
+        path.write_text(json.dumps({'workflow': {'target': {'sha': fleet.LEGACY, 'version': 'legacy'}},
+                                    'projects': options}))
+        out = io.StringIO()
+        with patch.object(audit, 'api', github.api), patch.object(audit, 'pages', github.pages), \
+                patch.object(audit, 'source', github.source), patch.object(audit, 'published') as published, \
+                patch.object(audit.installations, 'Host', lambda: host), redirect_stdout(out):
+            code = audit.main([str(path)])
+        report = json.loads(out.getvalue())
+        statuses = self.statuses(report)
+        self.assertEqual(code, 1)
+        self.assertNotIn('installations', report)
+        self.assertEqual(statuses['owner/cli-native'], ('ok', ()))
+        self.assertEqual(statuses['owner/web-endpoints'], ('ok', ()))
+        self.assertEqual(statuses['owner/cli-native-alt'], ('failure', ('INSTALL_CONTENT_MISMATCH',)))
+        failure = report['results']['owner/cli-native-alt']['failures'][0]
+        self.assertEqual((failure['severity'], failure['repo'], failure['target']),
+                         ('failure', 'owner/cli-native-alt', str(stale)))
+        self.assertEqual(report['projects']['owner/cli-native-alt'], [failure['reason']])
+        self.assertEqual(statuses['owner/cli-companion'], ('warning', ('INSTALL_UNREGISTERED',)))
+        self.assertEqual(report['projects']['owner/cli-companion'], [])
+        self.assertEqual(statuses['owner/cli-all-node-prs'], ('failure', ('INSTALL_INVALID',)))
+        self.assertEqual(report['summary']['failed'], ['owner/cli-native-alt'])
+        self.assertEqual(report['summary']['pending'], ['owner/cli-all-node-prs'])
+        calls = {c.args[0]: c.args for c in published.call_args_list}
+        self.assertEqual(calls['owner/web-endpoints'][3], {'site': 'site'})
+        self.assertEqual(host.calls.count('releases/tags/v1.0.0'), 3)
+
+    def test_legacy_inventory(self):
+        """Inventário anterior, sem installation: instalações ficam informativas e a saída segue 0."""
+        projects = fleet.shapes()
+        github = GitHub(projects)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / 'fleet.json'
+        path.write_text(json.dumps({'workflow': {'target': {'sha': fleet.LEGACY, 'version': 'legacy'}},
+                                    'projects': {name: {} for name in projects}}))
+        out = io.StringIO()
+        with patch.object(audit, 'api', github.api), patch.object(audit, 'pages', github.pages), \
+                patch.object(audit, 'source', github.source), patch.object(audit, 'published'), \
+                patch.object(audit.installations.Host, 'run', side_effect=AssertionError('sem host')), \
+                redirect_stdout(out):
+            code = audit.main([str(path)])
+        report = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(set(self.statuses(report).values()), {('warning', ('INSTALL_UNREGISTERED',))})
+        self.assertEqual(report['projects'], {name: [] for name in projects})
+        self.assertEqual(report['summary']['warnings'], len(projects))
