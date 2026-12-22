@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the delivery routines every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+OnBootSec=5min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
