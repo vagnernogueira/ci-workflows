@@ -141,14 +141,18 @@ Cada versão homologada de ci-workflows é uma tag estável `vX.Y.Z` cuja releas
 A primeira homologação sai do pin `legacy` (`7a4e8f142a06b9796cf9f5180f28ba83dec7abbd`), usado pelos seis consumidores atuais:
 
 1. Integre a revisão candidata na main e confirme o self-test nela. Anote o SHA completo.
-2. Gere e valide o registro sem escrever no GitHub. Use `--caller-change-review` porque essa revisão roda a matriz Node em PR que muda o caller.
+2. Gere e valide o registro sem escrever no GitHub. `--caller-change-review` só entra com a prova: `MATRIX_RUN` é a execução, nesta revisão, em que um PR que só troca o SHA do caller rodou os jobs `node-review`. Sem essa prova o campo fica `false` e os consumidores Node ficam `blocked`, salvo `with.all-node-prs: true`.
 
    ```sh
+   review=()
+   if [ -n "${MATRIX_RUN:-}" ]; then
+     review=(--caller-change-review --evidence "caller-review=$MATRIX_RUN")
+   fi
    .venv/bin/python scripts/compatibility.py generate --version v1.0.0 --sha "$SHA" \
-     --skill-commit "$SKILL" --skill-repo ~/agent-skills --caller-change-review \
+     --skill-commit "$SKILL" --skill-repo ~/agent-skills \
      --accepted "legacy=7a4e8f142a06b9796cf9f5180f28ba83dec7abbd@2027-01-31T00:00:00Z" \
      --evidence self-test=https://github.com/vagnernogueira/ci-workflows/actions/runs/ID \
-     > "$HOME/tmp/homologacao/delivery-compatibility.json"
+     "${review[@]}" > "$HOME/tmp/homologacao/delivery-compatibility.json"
    .venv/bin/python scripts/compatibility.py validate "$HOME/tmp/homologacao/delivery-compatibility.json" \
      --version v1.0.0 --sha "$SHA" --git
    ```
