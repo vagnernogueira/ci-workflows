@@ -162,6 +162,98 @@ class Contract(Fixture):
                 self.assertTrue((Path(dist) / output).stat().st_size)
 
 
+class GitHub:
+    """GitHub, GHCR e artefatos do Actions simulados para ensaiar interrupções do job publish."""
+
+    def __init__(self, test, sha='a'*40):
+        self.test, self.sha = test, sha
+        self.releases, self.registry, self.store, self.writes = [], {}, {}, []
+        self.interrupt = self.current = self.target = self.after_upload = self.between = None
+        self.compare = 'ahead'
+
+    def write(self, *event):
+        self.test.assertIn(self.current, self.store, 'Escrita antes da evidência persistida')
+        if event[:2] == self.interrupt:
+            self.interrupt = None
+            raise RuntimeError('Execução interrompida')
+        self.writes.append(event)
+
+    def release(self, number):
+        item, = [item for item in self.releases if item['id'] == number]
+        return item
+
+    def api(self, endpoint, *args, body=None):
+        if endpoint.startswith('commits/refs/tags/'):
+            return {'sha': self.sha}
+        if endpoint.startswith('compare/'):
+            self.test.assertEqual(endpoint, 'compare/' + 'a'*40 + '...main')
+            return {'status': self.compare}
+        if endpoint.startswith('releases?'):
+            return [[{k: v for k, v in item.items() if k != 'assets'} for item in self.releases]]
+        if endpoint == 'releases':
+            self.write('create', body['tag_name'])
+            number = 100 + len(self.releases)
+            item = dict(body, id=number, author={'login': r.BOT}, assets=[],
+                        upload_url=f'https://uploads.github.com/repos/o/r/releases/{number}/assets{{?name,label}}')
+            if self.target:
+                item['target_commitish'] = self.target
+            self.releases.append(item)
+            return {k: v for k, v in item.items() if k != 'assets'}
+        number, _, rest = endpoint.removeprefix('releases/').partition('/')
+        item = self.release(int(number))
+        if rest.startswith('assets?'):
+            return [[dict(asset) for asset in item['assets']]]
+        self.test.assertEqual((rest, args), ('', ('--method', 'PATCH')))
+        self.write('finish', item['tag_name'], body['make_latest'])
+        item.update(draft=body['draft'], make_latest=body['make_latest'])
+
+    def run(self, cmd, check=False, **kwargs):
+        if cmd[:4] == ['docker', 'buildx', 'imagetools', 'create']:
+            target = cmd[cmd.index('-t') + 1]
+            self.write('promote', target)
+            self.registry[target] = cmd[-1].split('@')[1]
+            return
+        self.test.assertEqual(cmd[:4], ['gh', 'api', '--method', 'POST'])
+        url, name = cmd[-1].split('?name=')
+        item = self.release(int(url.split('/')[-2]))
+        self.write('upload', name)
+        if any(asset['name'] == name for asset in item['assets']):
+            raise subprocess.CalledProcessError(1, cmd)
+        path = Path(cmd[cmd.index('--input') + 1])
+        item['assets'].append(dict(name=name, state='uploaded', digest='sha256:' + r.sha256(path)))
+        if self.after_upload:
+            self.after_upload(name)
+
+    def inspect(self, ref):
+        return self.registry.get(ref)
+
+    def attempt(self, plan, number, run='12'):
+        """Um job publish em runner limpo: prepara, persiste, relê a evidência e publica."""
+        os.environ.update(GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT=str(number))
+        for folder in ('release', r.EVIDENCE, r.PERSISTED):
+            shutil.rmtree(folder, ignore_errors=True)
+        self.current = f'delivery-evidence-{run}-{number}'
+        with patch.object(r, 'api', self.api), patch.object(r.subprocess, 'run', self.run), \
+                patch.object(r, 'inspect_digest', self.inspect):
+            before = list(self.writes)
+            r.prepare(plan)
+            self.test.assertEqual(self.writes, before)
+            path, = r.EVIDENCE.iterdir()
+            self.test.assertNotIn(self.current, self.store)
+            self.store[self.current] = path.name, path.read_bytes()
+            run_items = {k: v for k, v in self.store.items() if k.startswith(f'delivery-evidence-{run}-')}
+            for artifact, (name, raw) in run_items.items():
+                folder = r.PERSISTED if len(run_items) == 1 else r.PERSISTED / artifact
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_bytes(raw)
+            if self.between:
+                self.between()
+            r.publish(plan)
+
+    def since(self, count):
+        return self.writes[count:]
+
+
 class Release(Fixture):
     def setUp(self):
         super().setUp()
@@ -169,7 +261,8 @@ class Release(Fixture):
         self.web = dict(d.plan(self.data, 'v2.0.0-rc.1'), sha='a'*40, single=False)
         env = patch.dict(os.environ, GITHUB_REPOSITORY='Owner/Repo', GITHUB_SERVER_URL='https://github.com',
                          GITHUB_EVENT_NAME='push', GITHUB_SHA='a'*40, GITHUB_RUN_ID='12',
-                         GITHUB_RUN_ATTEMPT='1', GITHUB_OUTPUT='out', GITHUB_REF='refs/tags/cli-v1.2.3')
+                         GITHUB_RUN_ATTEMPT='1', GITHUB_OUTPUT='out', GITHUB_REF='refs/tags/cli-v1.2.3',
+                         DEFAULT_BRANCH='main')
         env.start()
         self.addCleanup(env.stop)
 
@@ -251,6 +344,9 @@ class Release(Fixture):
         self.assertFalse(r.latest(self.cli, []))
         self.assertFalse(r.latest(dict(self.web, single=True), []))
         self.assertFalse(r.latest(single, [dict(tag_name='cli-v1.10.0', draft=False, prerelease=False)]))
+        newer = [dict(tag_name='cli-v1.10.0', draft=True, prerelease=False)]
+        self.assertTrue(r.latest(single, newer))
+        self.assertFalse(r.latest(single, newer, drafts=True))
 
     @patch('scripts.release.subprocess.run')
     def test_stage(self, run):
@@ -267,56 +363,287 @@ class Release(Fixture):
         with self.assertRaises(ValueError):
             r.check_images(self.web, images)
 
-    def fake_api(self, endpoint, *args, body=None):
-        if endpoint.startswith('commits/'):
-            return {'sha': 'a'*40}
-        if endpoint.startswith('releases?'):
-            return [[]]
-        if endpoint == 'releases':
-            self.assertTrue(body['draft'])
-            return dict(id=5, upload_url='https://uploads.github.com/fake{?name}')
-        if '/assets?' in endpoint:
-            return [[dict(name=p.name, state='uploaded', digest='sha256:' + r.sha256(p))
-                     for p in Path('release').iterdir()]]
-        self.assertEqual(endpoint, 'releases/5')
-        self.assertEqual(body, {'draft': False, 'make_latest': 'false'})
-        self.promoted = True
+    def images(self, plan):
+        os.environ['IMAGES'] = json.dumps({name: r.image_repo(plan, name) + '@sha256:' + 'b'*64
+                                           for name in plan['outputs']})
 
-    @patch.object(r, 'promote')
-    def test_publish_both(self, promote):
+    def interrupted(self, plan, *where):
+        os.environ['GITHUB_REF'] = 'refs/tags/' + plan['tag']
+        gh = GitHub(self)
+        gh.interrupt = where
+        with self.assertRaisesRegex(RuntimeError, 'interrompida'):
+            gh.attempt(plan, 1)
+        return gh
+
+    def evidence(self, gh, number=1):
+        return json.loads(gh.store[f'delivery-evidence-12-{number}'][1])
+
+    def test_publish_both(self):
         self.prepare(self.cli)
         for plan in (self.cli, self.web):
-            self.promoted = False
             os.environ['GITHUB_REF'] = 'refs/tags/' + plan['tag']
-            os.environ['IMAGES'] = json.dumps({name: r.image_repo(plan, name) + '@sha256:' + 'b'*64
-                                               for name in plan['outputs']})
-            with patch.object(r, 'api', self.fake_api), patch.object(subprocess, 'run') as upload:
-                r.publish(plan)
-            self.assertTrue(self.promoted)
-            self.assertEqual(upload.call_count, 4 if plan == self.cli else 2)
+            self.images(plan)
+            gh = GitHub(self)
+            gh.attempt(plan, 1)
+            release, = gh.releases
+            self.assertFalse(release['draft'])
+            self.assertEqual(release['body'], r.marker('12', 1, gh.store['delivery-evidence-12-1'][1]))
+            self.assertEqual(release['target_commitish'], plan['sha'])
+            uploads = [event[1] for event in gh.writes if event[0] == 'upload']
+            self.assertEqual(uploads, list(self.evidence(gh)['assets']))
+            self.assertEqual(uploads[-1], 'SHA256SUMS')
+            self.assertEqual(len(uploads), 4 if plan == self.cli else 2)
+            self.assertEqual(gh.writes[-1], ('finish', plan['tag'], 'false'))
             manifest = json.loads(Path('release/delivery-release.json').read_text())
             self.assertEqual(manifest['sha'], plan['sha'])
+            self.assertEqual(self.evidence(gh)['manifest'], manifest)
             if plan == self.web:
                 self.assertEqual(set(manifest['images']), set(plan['outputs']))
-            subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd='release', check=True)
-            shutil.rmtree('release')
+                self.assertEqual(set(gh.registry), {r.image_repo(plan, n) + ':' + plan['tag'] for n in plan['outputs']})
+            subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd='release', check=True,
+                           stdout=subprocess.DEVNULL)
+
+    def test_resume_before_upload(self):
+        self.prepare(self.cli)
+        for where in [('create', self.cli['tag']), ('upload', 'delivery-release.json')]:
+            with self.subTest(where=where):
+                gh = self.interrupted(self.cli, *where)
+                self.assertEqual([len(item['assets']) for item in gh.releases],
+                                 [] if where[0] == 'create' else [0])
+                count = len(gh.writes)
+                gh.attempt(self.cli, 2)
+                self.assertEqual([e[1] for e in gh.since(count) if e[0] == 'upload'], list(self.evidence(gh)['assets']))
+                release, = gh.releases
+                self.assertFalse(release['draft'])
+                self.assertEqual(release['body'], r.marker('12', 1, gh.store['delivery-evidence-12-1'][1]))
+                self.assertEqual([e for e in gh.writes if e[0] == 'create'], [('create', self.cli['tag'])])
+
+    def test_resume_partial_upload(self):
+        self.prepare(self.cli)
+        gh = self.interrupted(self.cli, 'upload', 'tool.tar.gz')
+        kept = [dict(asset) for asset in gh.releases[0]['assets']]
+        self.assertEqual([asset['name'] for asset in kept], ['delivery-release.json', 'tool.pyz'])
+        count = len(gh.writes)
+        gh.attempt(self.cli, 2)
+        self.assertEqual(gh.since(count), [('upload', 'tool.tar.gz'), ('upload', 'SHA256SUMS'),
+                                           ('finish', self.cli['tag'], 'false')])
+        self.assertEqual(gh.releases[0]['assets'][:2], kept)
+        self.assertEqual(self.evidence(gh, 2)['assets'], self.evidence(gh)['assets'])
+
+    def test_resume_partial_promotion(self):
+        plan = dict(d.plan(self.data, 'v2.0.0'), sha='a'*40, single=True)
+        self.images(plan)
+        tags = lambda *aliases: {r.image_repo(plan, n) + ':' + a for n in plan['outputs'] for a in aliases}
+        newest = dict(id=1, tag_name='v2.1.0', name='v2.1.0', draft=False, prerelease=False, assets=[])
+        for newer in [None, False, True, 'deleted']:
+            with self.subTest(newer=newer):
+                os.environ['GITHUB_REF'] = 'refs/tags/' + plan['tag']
+                gh = GitHub(self)
+                gh.interrupt = ('promote', r.image_repo(plan, 'frontend') + ':v2.0.0')
+                if newer == 'deleted':
+                    gh.releases.append(dict(newest))
+                with self.assertRaisesRegex(RuntimeError, 'interrompida'):
+                    gh.attempt(plan, 1)
+                self.assertEqual(set(gh.registry), {r.image_repo(plan, 'backend') + ':v2.0.0'})
+                self.assertEqual(self.evidence(gh)['latest'], newer != 'deleted')
+                if newer == 'deleted':
+                    gh.releases.remove(newest)
+                elif newer is not None:
+                    gh.releases.append(dict(newest, draft=newer))
+                count = len(gh.writes)
+                gh.attempt(plan, 2)
+                release, = [item for item in gh.releases if item['tag_name'] == plan['tag']]
+                self.assertFalse(release['draft'])
+                if newer is None:
+                    self.assertEqual(set(gh.registry), tags('v2.0.0', 'v2.0', 'v2', 'latest'))
+                    self.assertEqual(release['make_latest'], 'true')
+                else:
+                    self.assertEqual(set(gh.registry), tags('v2.0.0'))
+                    self.assertEqual(release['make_latest'], 'false')
+                    self.assertTrue(all(e[1].endswith(':v2.0.0') for e in gh.since(count) if e[0] == 'promote'))
+                self.assertFalse([e for e in gh.since(count) if e[0] in ('upload', 'create')])
+
+    def test_resume_blocks(self):
+        self.prepare(self.cli)
+        future = lambda: r.datetime.now(r.timezone.utc) + r.WINDOW + r.timedelta(minutes=1)
+        def rebuild():
+            folder = Path('incoming/cli-tool.pyz')
+            (folder / 'tool.pyz').write_text('rebuilt')
+            (folder / 'SHA256SUMS').write_text(r.sha256(folder / 'tool.pyz') + '  tool.pyz\n')
+        def two(gh):
+            gh.releases.append(dict(gh.releases[0], id=1, assets=[]))
+        cases = [
+            ('Asset divergente', lambda gh: gh.releases[0]['assets'][0].update(digest='sha256:' + '0'*64)),
+            ('incompleto', lambda gh: gh.releases[0]['assets'][0].update(state='starter')),
+            ('Arquivo extra', lambda gh: gh.releases[0]['assets'].append(
+                dict(name='extra.txt', state='uploaded', digest='sha256:' + '1'*64))),
+            ('Tag alterada', lambda gh: setattr(gh, 'sha', 'b'*40)),
+            ('Evidência divergente', lambda gh: rebuild()),
+            ('sem vínculo', lambda gh: gh.store.pop('delivery-evidence-12-1')),
+            ('sem vínculo', lambda gh: gh.releases[0].update(body='')),
+            ('não criado pelo workflow', lambda gh: gh.releases[0].update(author={'login': 'someone'})),
+            ('Rascunho divergente', lambda gh: gh.releases[0].update(prerelease=True)),
+            ('Mais de uma', two),
+            ('Arquivos divergentes', lambda gh: setattr(
+                gh, 'between', lambda: Path('release/tool.pyz').write_text('tampered'))),
+        ]
+        for reason, change in cases + [('Prova expirada', None), ('sem vínculo', 'run')]:
+            with self.subTest(reason=reason):
+                shutil.rmtree('incoming')
+                self.prepare(self.cli)
+                gh = self.interrupted(self.cli, 'upload', 'tool.tar.gz')
+                if callable(change):
+                    change(gh)
+                kept = json.loads(json.dumps(gh.releases))
+                count = len(gh.writes)
+                with self.assertRaisesRegex(ValueError, reason), \
+                        patch.object(r, 'now', future if change is None else r.now):
+                    if change == 'run':
+                        gh.attempt(self.cli, 1, run='13')
+                    else:
+                        gh.attempt(self.cli, 2)
+                self.assertEqual(gh.since(count), [])
+                self.assertEqual(gh.releases, kept)
+                if reason == 'Tag alterada':
+                    self.assertNotIn('delivery-evidence-12-2', gh.store)
+        gh = GitHub(self)
+        gh.attempt(self.cli, 1)
+        with self.assertRaisesRegex(ValueError, 'já publicada'):
+            gh.attempt(self.cli, 2)
+
+    def test_rerun_failed_jobs_without_rebuild(self):
+        """Só publish volta a rodar: os artefatos de build da execução são os originais."""
+        self.prepare(self.cli)
+        built = {p: p.read_bytes() for p in Path('incoming').rglob('*') if p.is_file()}
+        gh = self.interrupted(self.cli, 'upload', 'tool.pyz')
+        for number in (2, 3):
+            gh.interrupt = ('finish', self.cli['tag']) if number == 2 else None
+            if number == 2:
+                with self.assertRaisesRegex(RuntimeError, 'interrompida'):
+                    gh.attempt(self.cli, number)
+            else:
+                gh.attempt(self.cli, number)
+        self.assertEqual({p: p.read_bytes() for p in Path('incoming').rglob('*') if p.is_file()}, built)
+        self.assertEqual([e[1] for e in gh.writes if e[0] == 'upload'],
+                         ['delivery-release.json', 'tool.pyz', 'tool.tar.gz', 'SHA256SUMS'])
+        self.assertFalse(gh.releases[0]['draft'])
+        self.assertEqual(len({json.dumps({k: v for k, v in self.evidence(gh, n).items()
+                                          if k in r.IDENTITY}) for n in (1, 2, 3)}), 1)
+
+    def test_lost_evidence_without_draft(self):
+        self.prepare(self.cli)
+        gh = self.interrupted(self.cli, 'create', self.cli['tag'])
+        self.assertEqual(gh.releases, [])
+        shutil.rmtree('incoming')
+        self.prepare(self.cli)
+        folder = Path('incoming/cli-tool.pyz')
+        (folder / 'tool.pyz').write_text('rebuilt')
+        (folder / 'SHA256SUMS').write_text(r.sha256(folder / 'tool.pyz') + '  tool.pyz\n')
+        with self.assertRaisesRegex(ValueError, 'Evidência divergente'):
+            gh.attempt(self.cli, 2)
+        self.assertEqual((gh.writes, gh.releases), ([], []))
+        gh.store.clear()
+        gh.attempt(self.cli, 3)
+        release, = gh.releases
+        self.assertEqual(release['body'], r.marker('12', 3, gh.store['delivery-evidence-12-3'][1]))
+        self.assertFalse(release['draft'])
+
+    def test_expired_binaries(self):
+        self.prepare(self.cli)
+        gh = self.interrupted(self.cli, 'upload', 'tool.tar.gz')
+        shutil.rmtree('incoming')
+        count = len(gh.writes)
+        with self.assertRaisesRegex(ValueError, 'ausentes ou expirados'):
+            gh.attempt(self.cli, 2)
+        self.assertNotIn('delivery-evidence-12-2', gh.store)
+        self.assertEqual(gh.since(count), [])
+
+    def test_target_commitish(self):
+        self.prepare(self.cli)
+        for target, status, reason in [('main', 'ahead', None), ('main', 'identical', None),
+                                       ('b'*40, 'ahead', 'target_commitish divergente'),
+                                       ('main', 'diverged', 'sem vínculo verificável'),
+                                       ('main', 'behind', 'sem vínculo verificável'),
+                                       ('dev', 'ahead', 'sem vínculo verificável')]:
+            with self.subTest(target=target, status=status):
+                gh = GitHub(self)
+                gh.target, gh.compare = target, status
+                if reason is None:
+                    gh.attempt(self.cli, 1)
+                    self.assertFalse(gh.releases[0]['draft'])
+                    continue
+                with self.assertRaisesRegex(ValueError, reason):
+                    gh.attempt(self.cli, 1)
+                self.assertEqual(gh.writes, [('create', self.cli['tag'])])
+        gh = self.interrupted(self.cli, 'upload', 'tool.tar.gz')
+        gh.releases[0]['target_commitish'] = 'c'*40
+        with self.assertRaisesRegex(ValueError, 'target_commitish divergente'):
+            gh.attempt(self.cli, 2)
+
+    def test_recheck_before_promotion(self):
+        plan = dict(d.plan(self.data, 'v2.0.0'), sha='a'*40, single=True)
+        self.images(plan)
+        os.environ['GITHUB_REF'] = 'refs/tags/v2.0.0'
+        newer = dict(id=1, tag_name='v2.1.0', name='v2.1.0', draft=False, prerelease=False, assets=[])
+        for change, reason in [(lambda gh: gh.releases.append(newer), None),
+                               (lambda gh: gh.releases[0].update(draft=False), 'alterado'),
+                               (lambda gh: gh.releases[0].update(body='edited'), 'sem vínculo'),
+                               (lambda gh: gh.releases.append(dict(gh.releases[0], id=2)), 'alterado')]:
+            with self.subTest(reason=reason):
+                gh = GitHub(self)
+                gh.after_upload = lambda name, gh=gh, change=change: name == 'SHA256SUMS' and change(gh)
+                if reason:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        gh.attempt(plan, 1)
+                    self.assertFalse([e for e in gh.writes if e[0] in ('promote', 'finish')])
+                    continue
+                gh.attempt(plan, 1)
+                self.assertEqual(set(gh.registry), {r.image_repo(plan, n) + ':v2.0.0' for n in plan['outputs']})
+                self.assertEqual(gh.writes[-1], ('finish', 'v2.0.0', 'false'))
+
+    def test_unpersisted_evidence(self):
+        self.prepare(self.cli)
+        gh = self.interrupted(self.cli, 'upload', 'tool.tar.gz')
+        earlier = gh.store['delivery-evidence-12-1']
+        kept, count = json.loads(json.dumps(gh.releases)), len(gh.writes)
+        os.environ['GITHUB_RUN_ATTEMPT'] = '2'
+        for name in ('release', r.EVIDENCE):
+            shutil.rmtree(name)
+        with patch.object(r, 'api', gh.api), patch.object(r.subprocess, 'run', gh.run):
+            r.prepare(self.cli)
+            current = (r.EVIDENCE / 'evidence-12-2.json').read_bytes()
+            for files in [{}, {'evidence-12-1.json': earlier[1]},
+                          {'evidence-12-1.json': earlier[1], 'evidence-12-2.json': current + b' '}]:
+                shutil.rmtree(r.PERSISTED, ignore_errors=True)
+                r.PERSISTED.mkdir()
+                for name, raw in files.items():
+                    (r.PERSISTED / name).write_bytes(raw)
+                with self.subTest(files=list(files)), self.assertRaisesRegex(ValueError, 'não persistida'):
+                    r.publish(self.cli)
+        self.assertEqual((gh.since(count), gh.releases), ([], kept))
+
+    def test_draft_only_on_rerun(self):
+        self.prepare(self.cli)
+        gh = GitHub(self)
+        with patch.object(r, 'api', gh.api), patch.object(r.subprocess, 'run', gh.run):
+            r.prepare(self.cli)
+            path, = r.EVIDENCE.iterdir()
+            gh.releases.append(dict(id=1, tag_name=self.cli['tag'], name=self.cli['tag'], draft=True,
+                                    prerelease=False, author={'login': r.BOT}, target_commitish='a'*40,
+                                    body=r.marker('12', 1, path.read_bytes()), assets=[]))
+            r.PERSISTED.mkdir()
+            shutil.copy(path, r.PERSISTED)
+            with self.assertRaisesRegex(ValueError, 'fora de reexecução'):
+                r.publish(self.cli)
+        self.assertEqual(gh.writes, [])
 
     @patch('scripts.release.api')
     def test_blocks(self, api):
         os.environ['GITHUB_EVENT_NAME'] = 'workflow_dispatch'
-        with self.assertRaises(ValueError):
-            r.publish(self.cli)
+        for step in (r.prepare, r.publish):
+            with self.assertRaisesRegex(ValueError, 'Evento'):
+                step(self.cli)
         api.assert_not_called()
-        os.environ['GITHUB_EVENT_NAME'] = 'push'
-        self.prepare(self.cli)
-        api.side_effect = [{'sha': self.cli['sha']}, [[{'tag_name': self.cli['tag']}]]]
-        with self.assertRaisesRegex(ValueError, 'já existe'):
-            r.publish(self.cli)
-        shutil.rmtree('release')
-        api.side_effect = [{'sha': self.cli['sha']}, [[]], dict(id=5, upload_url='fake'), [[]]]
-        with patch.object(subprocess, 'run'), self.assertRaisesRegex(ValueError, 'Assets'):
-            r.publish(self.cli)
-        self.assertEqual(api.call_count, 6)
 
 
 class Workflows(unittest.TestCase):
@@ -333,6 +660,33 @@ class Workflows(unittest.TestCase):
                         self.assertIn('.nodeVersion', step['with']['node-version'])
                         self.assertFalse(step['with']['package-manager-cache'])
             self.assertEqual(seen, expected)
+
+    def test_evidence_steps(self):
+        for profile in ['cli', 'web']:
+            jobs = yaml.safe_load((ROOT / f'.github/workflows/release-{profile}.yml').read_text())['jobs']
+            build, = [s for s in jobs['build']['steps'] if s.get('uses', '').startswith('actions/upload-artifact@')]
+            self.assertIs(build['with']['overwrite'], False)
+            self.assertEqual(build['with']['retention-days'], r.WINDOW.days)
+            steps = jobs['publish']['steps']
+            names = [step.get('name') for step in steps]
+            index = names.index('Prepare release evidence')
+            prepare, persist, read, publish = steps[index:]
+            self.assertTrue(prepare['run'].rstrip().endswith("prepare(json.loads(os.environ['PLAN']))\nPY"))
+            self.assertTrue(persist['uses'].startswith('actions/upload-artifact@'))
+            self.assertEqual(persist['with'], {
+                'name': 'delivery-evidence-${{ github.run_id }}-${{ github.run_attempt }}',
+                'path': 'evidence/', 'if-no-files-found': 'error', 'retention-days': 30, 'overwrite': False})
+            self.assertGreaterEqual(persist['with']['retention-days'], r.WINDOW.days)
+            self.assertTrue(read['uses'].startswith('actions/download-artifact@'))
+            self.assertEqual(read['with'], {'pattern': 'delivery-evidence-${{ github.run_id }}-*',
+                                            'path': 'evidence-run'})
+            self.assertTrue(publish['run'].rstrip().endswith("publish(json.loads(os.environ['PLAN']))\nPY"))
+            self.assertEqual(publish['env']['DEFAULT_BRANCH'], '${{ github.event.repository.default_branch }}')
+            for step in steps[:index]:
+                self.assertNotIn('publish(', step.get('run', ''))
+                if 'download-artifact' in step.get('uses', ''):
+                    self.assertEqual(step['with'], {'pattern': profile + '-*', 'path': 'incoming'})
+            self.assertEqual(profile == 'cli', any('download-artifact' in s.get('uses', '') for s in steps[:index]))
 
     def test_workflows(self):
         for profile in ['cli', 'web']:
