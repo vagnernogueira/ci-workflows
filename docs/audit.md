@@ -58,7 +58,7 @@ SHAs e versões não se repetem entre alvo e aceitas. A validação e a classifi
 
 ```json
 "workflow": {
-  "target": {"sha": "<novo SHA>", "version": "1.0.0"},
+  "target": {"sha": "<novo SHA>", "version": "v1.0.0"},
   "accepted": [{"sha": "7a4e8f142a06b9796cf9f5180f28ba83dec7abbd", "version": "legacy", "until": "2027-01-31T00:00:00Z"}]
 }
 ```

@@ -78,7 +78,7 @@ def _pin(raw, field, deadline):
     if not isinstance(raw['sha'], str) or not SHA.fullmatch(raw['sha']):
         raise PolicyError(f'{field}.sha deve ser um SHA completo com 40 dígitos hexadecimais minúsculos')
     if not isinstance(raw['version'], str) or not LABEL.fullmatch(raw['version']):
-        raise PolicyError(f'{field}.version deve ser um rótulo como legacy ou 1.0.0')
+        raise PolicyError(f'{field}.version deve ser um rótulo como legacy ou v1.0.0')
     return Pin(raw['sha'], raw['version'], parse_utc(raw['until'], field + '.until') if deadline else None)
 
 

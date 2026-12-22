@@ -121,6 +121,50 @@ Registre cada novo projeto no inventário. A política `workflow` define o SHA a
 
 No VPS com checkout em ~/ci-workflows, use `make setup`, configure ~/.config/project-delivery/fleet.json e instale as duas unidades em systemd/ no gerenciador do usuário. Ative com `systemctl --user enable --now project-delivery-audit.timer`. Consulte `journalctl --user -u project-delivery-audit.service`. O timer verifica diariamente às 07h15 de São Paulo. A opção podman pesquisa os eventos disponíveis da conta nos últimos sete dias. Para separar histórico anterior à ativação, defina monitorFrom em ISO 8601 com fuso. Eventos não provam qual projeto iniciou o build. Confira o ID da imagem antes de atribuir responsabilidade. Não há correção, publicação nem reinício automático.
 
+### Guias e alvos vigentes
+
+| Assunto | Guia | Alvos |
+| --- | --- | --- |
+| Auditoria da frota, política de pins e transição de versões | [docs/audit.md](docs/audit.md) | `make audit FLEET=...` |
+| Instalações do VPS comparadas com as releases | [docs/installations.md](docs/installations.md) | `make audit FLEET=...` (campo `installation`) |
+| Pins de ci-workflows nos consumidores e registro de compatibilidade | [docs/workflow-updates.md](docs/workflow-updates.md) | `make workflow-updates FLEET=... [REPOS=...]`, `make workflow-prs FLEET=... REPOS=...` |
+| Atualização de Node.js, matriz de PRs e `allow-node-removal` | [docs/node-review.md](docs/node-review.md) | `make node-updates FLEET=...`, `make node-prs FLEET=...`, `make install-node-updates` |
+| Monitoramento das rotinas e avisos | [docs/monitoring.md](docs/monitoring.md) | `make monitor-status`, `make monitor-check`, `make monitor-receiver`, `make install-monitor` |
+| Retomada de publicação por tag | [docs/recovery.md](docs/recovery.md) | Reexecução dos jobs com falha no Actions |
+
+As prévias (`audit`, `node-updates`, `workflow-updates`, `monitor-status`) só leem. Os alvos `node-prs` e `workflow-prs` abrem PRs nos consumidores, e os alvos `install-*` alteram unidades do systemd do usuário. Use todos eles a partir do checkout `~/ci-workflows` sincronizado com a main.
+
+### Registro de compatibilidade e primeira homologação
+
+Cada versão homologada de ci-workflows é uma tag estável `vX.Y.Z` cuja release traz o asset `delivery-compatibility.json`. O registro diz com que contrato, skill project-delivery, workflows, inputs, secrets e permissões a versão é compatível, e quais pins legados podem migrar para ela até um prazo. `scripts/compatibility.py` gera e valida o registro, e `scripts/workflow_updates.py` só propõe PRs para um alvo com registro publicado e conferido. Os campos estão em [docs/workflow-updates.md](docs/workflow-updates.md#registro-de-compatibilidade).
+
+A primeira homologação sai do pin `legacy` (`7a4e8f142a06b9796cf9f5180f28ba83dec7abbd`), usado pelos seis consumidores atuais:
+
+1. Integre a revisão candidata na main e confirme o self-test nela. Anote o SHA completo.
+2. Gere e valide o registro sem escrever no GitHub. Use `--caller-change-review` porque essa revisão roda a matriz Node em PR que muda o caller.
+
+   ```sh
+   .venv/bin/python scripts/compatibility.py generate --version v1.0.0 --sha "$SHA" \
+     --skill-commit "$SKILL" --skill-repo ~/agent-skills --caller-change-review \
+     --accepted "legacy=7a4e8f142a06b9796cf9f5180f28ba83dec7abbd@2027-01-31T00:00:00Z" \
+     --evidence self-test=https://github.com/vagnernogueira/ci-workflows/actions/runs/ID \
+     > "$HOME/tmp/homologacao/delivery-compatibility.json"
+   .venv/bin/python scripts/compatibility.py validate "$HOME/tmp/homologacao/delivery-compatibility.json" \
+     --version v1.0.0 --sha "$SHA" --git
+   ```
+
+3. Confira a aplicabilidade antes de publicar: rode a prévia com o registro local e uma cópia temporária do inventário cujo `workflow` já aponte para o alvo novo, sem tocar o inventário real.
+
+   ```sh
+   .venv/bin/python scripts/workflow_updates.py "$HOME/tmp/homologacao/fleet.json" \
+     --record "$HOME/tmp/homologacao/delivery-compatibility.json"
+   ```
+
+4. Com autorização própria, crie a tag `v1.0.0` no SHA e publique a release estável com o registro como asset.
+5. No inventário real, mova `workflow.target` para `{"sha": "$SHA", "version": "v1.0.0"}` e mantenha `legacy` em `accepted` com `until` `2027-01-31T00:00:00Z`. Atualize as cópias instaladas com `make install-node-updates` e `make install-monitor`.
+6. Rode `make workflow-updates`. Abra os PRs em ondas com `make workflow-prs REPOS=...`: primeiro llama-cli, skillctl e logzord, depois xticket, aave-cli e coingecko-cli, só após a CI completa do piloto.
+7. Aceite com uma segunda prévia sem duplicatas (`open` ou `current`) e `make audit` sem achados. Depois do prazo, remova `legacy` de `accepted`.
+
 ## Node.js por repositório
 
 Para projetos Node, acrescente `"nodeVersion": "24.24.0"` na raiz de delivery.json, ao lado de branch. Escolha a versão exata X.Y.Z compatível com o projeto e os runners. O intervalo engines.node do package.json continua descrevendo o suporte aos usuários. Repositórios sem Node omitem nodeVersion. A auditoria aponta package.json na raiz sem essa escolha.
