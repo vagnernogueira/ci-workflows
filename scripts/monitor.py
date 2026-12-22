@@ -754,14 +754,18 @@ def main(argv=None):
     runner = actions.add_parser('run', help='executa a rotina e registra o resultado')
     runner.add_argument('job', choices=sorted(JOBS))
     runner.add_argument('--fleet', type=Path, help='inventário, para ignorar projetos pending')
-    runner.add_argument('command', nargs=argparse.REMAINDER)
     actions.add_parser('stopped', help='ExecStopPost da rotina').add_argument('job', choices=sorted(JOBS))
     actions.add_parser('on-failure', help='OnFailure= da rotina').add_argument('unit')
     actions.add_parser('check', help='execuções atrasadas ou ausentes e reenvio')
     actions.add_parser('status', help='estado para calibrar a tolerância')
+    argv = list(sys.argv[1:] if argv is None else argv)
+    command = []
+    if argv[:1] == ['run'] and '--' in argv:
+        # Tudo após o primeiro -- é o comando, repassado sem reinterpretação: run [--fleet F] JOB -- CMD...
+        cut = argv.index('--')
+        argv, command = argv[:cut], argv[cut + 1:]
     args = parser.parse_args(argv)
     if args.action == 'run':
-        command = args.command[1:] if args.command[:1] == ['--'] else args.command
         if not command:
             parser.error('informe o comando após --')
         return run(args.job, command, args.fleet)

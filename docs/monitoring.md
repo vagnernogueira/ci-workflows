@@ -8,7 +8,7 @@ O envio externo começa **desligado**. Com `enabled: false`, os avisos ficam reg
 
 | Arquivo | Papel |
 |---|---|
-| `scripts/monitor.py run JOB -- CMD` | Executa a rotina, registra início e término com o `INVOCATION_ID` do systemd e devolve o código da rotina |
+| `scripts/monitor.py run [--fleet ARQ] JOB [--fleet ARQ] -- CMD...` | Executa a rotina (tudo após o primeiro `--` vai sem alteração), ignora no diagnóstico os projetos `pending` de `--fleet`, registra início e término com o `INVOCATION_ID` do systemd e devolve o código da rotina |
 | `scripts/monitor.py stopped JOB` | `ExecStopPost`: registra timeout, término por sinal ou falha antes do relatório quando o wrapper não registrou |
 | `scripts/monitor.py on-failure UNIT` | `OnFailure=`: segunda cobertura, fecha a última execução aberta da unidade |
 | `scripts/monitor.py check` | Timer de 15 min: atraso, ausência, interrupção, lembretes e reenvio |

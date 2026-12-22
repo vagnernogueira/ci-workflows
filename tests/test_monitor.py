@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -384,6 +385,54 @@ class Monitor(unittest.TestCase):
             self.assertIn(name, installer)
         example = json.loads((ROOT / 'examples/monitor.json').read_text())
         self.assertFalse(example['alerts']['enabled'] or example['signal']['enabled'])
+
+    def test_dropin_command_lines_run_exactly(self):
+        """ExecStart dos drop-ins em subprocess: --fleet é do monitor e o comando chega intacto."""
+        home, runtime = self.tmp / 'home', self.tmp / 'run'
+        fleet = home / '.config/project-delivery/fleet.json'
+        fleet.parent.mkdir(parents=True)
+        fleet.write_text(json.dumps({'projects': {'o/a': {}, 'o/wip': {'pending': True}}}))
+        reports = {'audit': json.dumps({'pin': 'x', 'projects': {'o/a': [], 'o/wip': ['Sem delivery.json']},
+                                        'builds': []}),
+                   'node-updates': json.dumps({'o/a': {'status': 'current'},
+                                               'o/wip': {'status': 'error', 'reason': 'Sem delivery.json'}})}
+        echo = ('import json, os, sys; open(os.environ["ARGS_OUT"], "w").write(json.dumps(sys.argv[1:])); '
+                'sys.stdout.write(os.environ["REPORT"])')
+        for job, unit in m.JOBS.items():
+            line, = re.findall(r'^ExecStart=(.+)$',
+                               (ROOT / f'systemd/{unit}.service.d/project-monitor.conf').read_text(), re.M)
+            tokens = shlex.split(line.replace('%h', str(home)).replace('%t', str(runtime)))
+            cut = tokens.index('--')
+            head, original = tokens[:cut], tokens[cut + 1:]
+            self.assertEqual(head[3:], ['run', job, '--fleet', str(fleet)])
+            moved = ['run', '--fleet', str(fleet), job]
+            tricky = original + ['--', '--fleet', 'x', '-h']
+            for index, (monitor_args, command) in enumerate([(head[3:], original), (moved, tricky)]):
+                with self.subTest(job=job, form=index):
+                    out = self.tmp / f'args-{job}-{index}.json'
+                    argv = [sys.executable, *head[1:2], MONITOR, *monitor_args, '--',
+                            sys.executable, '-c', echo, *command]
+                    result = subprocess.run(argv, env=self.env(at(22, f'1{index}:15:30'), ARGS_OUT=str(out),
+                                                               REPORT=reports[job]),
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual((result.returncode, result.stdout), (0, reports[job]), result.stderr)
+                    self.assertEqual(json.loads(out.read_text()), command)
+                    last = self.read_state()['runs'][job][-1]
+                    self.assertEqual((last['exit'], last['complete'], last['causes']), (0, True, []))
+        self.assertEqual(self.read_state()['incidents'], {})
+        self.assertEqual(self.mails(), [])
+
+    def test_run_without_command_is_refused(self):
+        fleet = self.tmp / 'fleet.json'
+        fleet.write_text(json.dumps({'projects': {}}))
+        for args in (['run', 'audit', '--fleet', str(fleet)], ['run', 'audit', '--fleet', str(fleet), '--'],
+                     ['run', '--fleet', str(fleet), 'node-updates', '--'], ['run', 'audit', 'true']):
+            with self.subTest(args=args):
+                result = self.cli(at(22, '10:15:30'), *args)
+                self.assertEqual(result.returncode, 2)
+                self.assertTrue('informe o comando' in result.stderr or 'unrecognized' in result.stderr,
+                                result.stderr)
+        self.assertFalse((self.state / 'state.json').exists())
 
     def test_corrupt_state_is_preserved_and_replaced(self):
         self.state.mkdir()
