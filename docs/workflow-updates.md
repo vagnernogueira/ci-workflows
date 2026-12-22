@@ -59,7 +59,7 @@ A prévia é o padrão e cobre todo o inventário, exceto projetos `pending`. `-
 | Status | Significado |
 | --- | --- |
 | `current` | Todas as referências já estão no alvo |
-| `planned` | Proposta pronta na prévia, com branch, título, referências e verificação esperada |
+| `planned` | Proposta pronta na prévia, com branch, título, referências, `comments` (`updated` e `added`) e verificação esperada |
 | `created` | Branch enviada e PR aberto, com as verificações iniciais |
 | `open` | Já existe PR automático aberto, inclusive de outro alvo (`proposal`). Nada é duplicado |
 | `declined` | O último PR do alvo foi fechado sem merge. A recusa é respeitada |
@@ -76,8 +76,8 @@ Saídas: 0 sem erro de projeto, 1 com algum `error`, 2 inventário ou política 
 1. Todas as referências centrais do caller precisam usar o mesmo SHA completo. O pin precisa estar em `accepted` dentro do prazo e no `accepted` do registro alvo, também no prazo. A exceção é a reversão: um pin aceito com versão maior que o alvo volta para o alvo sem depender do registro antigo.
 2. `delivery.json` deve ser válido no contrato v1, ter a branch padrão e um `schemaVersion` de `schemaVersions`. O Makefile precisa expor a interface de cada perfil, com a mesma checagem da auditoria.
 3. O caller precisa chamar `validate.yml` e o release de cada perfil, usar só workflows do registro, passar apenas inputs e secrets conhecidos (incluindo os obrigatórios), sem `secrets: inherit`, e conceder as permissões de `requirements.calls`.
-4. Comentários de pin no formato `# vX.Y.Z` devem corresponder à versão de origem e passam para a do alvo. Linhas sem comentário continuam sem comentário. Outro comentário que cite versão vai para migração.
-5. Só os 40 caracteres do SHA e esses comentários mudam. O YAML resultante deve ser igual ao original com as referências trocadas. Fim de linha, aspas, espaços, modo do arquivo e jobs próprios (relatados em `exceptions`) ficam como estão.
+4. Todo pin proposto termina com o comentário gerenciado `# vX.Y.Z` da versão alvo. Um comentário existente nesse formato precisa corresponder à versão de origem e só a versão muda (`comments.updated`). Uma linha sem comentário recebe ` # vX.Y.Z` logo após o SHA ou a aspa final, antes dos espaços e do fim de linha originais (`comments.added`). É o caso da primeira migração dos callers legados. Um comentário de terceiros na linha do pin não é alterado: como a posição da versão fica ambígua, a proposta vai para migração. Um comentário que cite versão fora do formato também vai, mesmo sem troca. Repetir a prévia sobre o resultado dá `current`. A versão seguinte só atualiza os comentários, sem duplicá-los.
+5. Só os 40 caracteres do SHA e os comentários gerenciados mudam. O YAML resultante deve ser igual ao original com as referências trocadas, e cada linha central precisa terminar com o SHA e a versão do alvo. Fim de linha (inclusive CRLF), aspas, espaços, modo do arquivo, comentários de outras linhas e jobs próprios (relatados em `exceptions`) ficam como estão.
 
 ### Validação do PR só de SHA
 
