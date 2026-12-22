@@ -30,7 +30,7 @@
 
 Chave desconhecida, JSON com chave repetida ou política inválida interrompem a auditoria com o erro central `CONFIG_INVALID` e código de saída 2, antes de qualquer consulta.
 
-Opções por projeto: `pending` (booleano) e `containers` (saída web → nome do contêiner local). Opção desconhecida, tipo errado, nome de contêiner fora de `[A-Za-z0-9][A-Za-z0-9_.-]*` ou saída que não pertence a um componente web geram `FLEET_OPTION_INVALID` no projeto. Projeto com opção inválida não é consultado e conta como falha mesmo com `pending`.
+Opções por projeto: `pending` (booleano), `containers` (saída web → nome do contêiner local) e `installation` (alvos instalados no VPS, descritos em [instalações](installations.md)). Opção desconhecida, tipo errado, nome de contêiner fora de `[A-Za-z0-9][A-Za-z0-9_.-]*` ou saída que não pertence a um componente web geram `FLEET_OPTION_INVALID` no projeto. Projeto com opção inválida não é consultado e conta como falha mesmo com `pending`. O conteúdo de `installation` é validado pela conferência das instalações, que relata `INSTALL_INVALID` e segue a regra de `pending`.
 
 ## Política de referências
 
@@ -202,5 +202,7 @@ A frota é sempre percorrida inteira; o código 1 agrega os desvios.
 | `CI_JOB_SKIPPED` | falha | Job obrigatório pulado |
 | `CI_JOB_FAILED` | falha | Job obrigatório sem sucesso |
 | `CI_QUERY_FAILED` | falha | Erro ao consultar execuções |
+
+Os códigos `INSTALL_*` da conferência das instalações estão em [instalações](installations.md). Sem `installation`, o projeto com contrato recebe o aviso `INSTALL_UNREGISTERED`, sem mudar o código de saída.
 
 Builds Podman novos aparecem em `new_builds` e resultam em código 1.
