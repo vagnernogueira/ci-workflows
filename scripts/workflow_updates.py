@@ -185,8 +185,10 @@ def references(data):
             raise Migrate('Referência central em formato desconhecido')
         if not re.fullmatch('[0-9a-f]{40}', ref):
             raise Migrate(f'{name} não fixa ci-workflows por SHA completo')
+        # Sem comentário, # vX.Y.Z entra logo após o SHA ou a aspa final, antes dos espaços e do CRLF.
         row = {'job': name, 'workflow': workflow, 'ref': ref, 'span': match.span('ref'),
-               'line': data.count(b'\n', 0, match.start()) + 1, 'comment': None}
+               'line': data.count(b'\n', 0, match.start()) + 1, 'comment': None,
+               'foreign': False, 'insert': match.end('ref') + len(match['q'])}
         if match['tail']:
             found = COMMENT.fullmatch(match['tail'])
             if found:
@@ -195,6 +197,8 @@ def references(data):
                            commentSpan=(start + found.start(1), start + found.end(1)))
             elif re.search(rb'v?[0-9]+\.[0-9]+\.[0-9]+', match['tail']):
                 raise Migrate(f'{name}: comentário de versão fora do formato # vX.Y.Z')
+            else:
+                row['foreign'] = True
         refs.append(row)
     return document, dict(central), local, refs
 
@@ -260,7 +264,11 @@ def review(data, central, record):
 
 def rewrite(data, document, refs, record):
     edits = [(row['span'], record['sha']) for row in refs]
-    edits += [(row['commentSpan'], record['version']) for row in refs if row['comment']]
+    for row in refs:
+        if row['comment']:
+            edits.append((row['commentSpan'], record['version']))
+        else:
+            edits.append(((row['insert'], row['insert']), ' # ' + record['version']))
     out = bytearray(data)
     for (start, end), value in sorted(edits, reverse=True):
         out[start:end] = value.encode()
@@ -268,7 +276,9 @@ def rewrite(data, document, refs, record):
     for row in refs:
         expected['jobs'][row['job']]['uses'] = (
             f"{CENTRAL}/.github/workflows/{row['workflow']}@{record['sha']}")
-    if yaml.safe_load(bytes(out)) != expected:
+    if yaml.safe_load(bytes(out)) != expected or any(
+            (row['ref'], row['comment']) != (record['sha'], record['version'])
+            for row in references(bytes(out))[3]):
         raise ValueError('A troca alteraria mais que as referências centrais')
     return bytes(out)
 
@@ -302,6 +312,10 @@ def assess(files, branch, ctx):
     if record is None:
         return dict(result, status='waiting',
                     reason='Alvo sem release homologada; nenhuma proposta')
+    foreign = [row['job'] for row in refs if row['foreign']]
+    if foreign:
+        raise Migrate('Comentário de terceiros na linha do pin em ' + ', '.join(foreign)
+                      + '; a posição de # vX.Y.Z é ambígua', findings)
     rollback = compatibility.order(found.version) > compatibility.order(record['version'])
     declared = {e['sha']: e for e in record['accepted']}.get(pin)
     if not rollback and (not declared or policy.parse_utc(declared['until']) <= now):
@@ -311,7 +325,9 @@ def assess(files, branch, ctx):
     interface(data, document, central, files['Makefile'], record)
     result.update(rollback=rollback, references=[
         {k: row[k] for k in ('job', 'workflow', 'line')} for row in refs],
-        comments=sum(bool(row['comment']) for row in refs), review=review(data, central, record))
+        comments={'updated': sum(bool(row['comment']) for row in refs),
+                  'added': sum(not row['comment'] for row in refs)},
+        review=review(data, central, record))
     if result['review'] is None:
         return dict(result, status='blocked', reason=(
             'PR só de SHA não acionaria a matriz Node: a release alvo precisa de '
@@ -378,8 +394,9 @@ def text(result, record, title, others):
              'make check; projeto sem Node, pacotes e imagens são testados na próxima RC')
     body = (f"{title}\n\nTroca o pin de ci-workflows de {source['version']} "
             f"(`{source['sha']}`) para {target['version']} (`{target['sha']}`) em `{CALLER}`. "
-            'Somente as referências centrais e os comentários `# vX.Y.Z` correspondentes mudam; '
-            f"os demais bytes são preservados.\n\n| Job | Workflow | Linha |\n| --- | --- | --- |\n{rows}"
+            'Somente os SHAs centrais e os comentários `# vX.Y.Z` mudam: os existentes passam '
+            'para a nova versão e as linhas sem comentário o recebem após o SHA ou a aspa final. '
+            f"Os demais bytes são preservados.\n\n| Job | Workflow | Linha |\n| --- | --- | --- |\n{rows}"
             f"\n\n[Release {target['version']}](https://github.com/{CENTRAL}/releases/tag/"
             f"{target['version']}) · {compatibility.NAME} com skill {SKILL} em "
             f"`{record['skillCommit']}`\n\n{evidence}\n\nVerificação esperada: {check}. "

@@ -13,7 +13,7 @@ from tests.test_compatibility import record
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'owner/app'
-LEGACY, TARGET, NEWER, OLD = '1' * 40, 'a' * 40, '3' * 40, '4' * 40
+LEGACY, TARGET, NEWER, OLD, NEXT = '1' * 40, 'a' * 40, '3' * 40, '4' * 40, '6' * 40
 NOW = datetime(2026, 12, 21, tzinfo=timezone.utc)
 WORKFLOW = {'target': {'sha': TARGET, 'version': 'v1.0.0'},
             'accepted': [{'sha': LEGACY, 'version': 'legacy', 'until': '2027-01-31T00:00:00Z'},
@@ -37,6 +37,11 @@ def caller(pin=LEGACY, crlf=False, comment=b''):
     text = (ROOT / 'examples/callers/delivery.yml').read_bytes().replace(
         b'SHA_PLACEHOLDER', pin.encode() + comment) + EXCEPTION
     return text.replace(b'\n', b'\r\n') if crlf else text
+
+
+def uses(name, pin, quote=b'', comment=b'', trail=b''):
+    return (b'    uses: ' + quote + b'vagnernogueira/ci-workflows/.github/workflows/' + name + b'@'
+            + pin.encode() + quote + comment + trail)
 
 
 def validate_with(block):
@@ -66,32 +71,54 @@ class Assess(unittest.TestCase):
             self.assertRegex(result['reason'], expected)
         return result
 
-    def test_rewrite_preserves_bytes(self):
+    def test_first_migration_next_version_and_repeat(self):
+        follow = {'target': {'sha': NEXT, 'version': 'v1.1.0'},
+                  'accepted': [{'sha': TARGET, 'version': 'v1.0.0', 'until': '2027-01-31T00:00:00Z'}]}
+        later = context(record(sha=NEXT, version='v1.1.0', accepted=follow['accepted']), follow)
         for crlf in (False, True):
-            original = caller(crlf=crlf).replace(
-                b'release-cli.yml@' + LEGACY.encode(),
-                b'release-cli.yml@' + LEGACY.encode() + b'   # job de CLI').replace(
-                b'uses: vagnernogueira/ci-workflows/.github/workflows/release-web.yml@' + LEGACY.encode(),
-                b'uses: "vagnernogueira/ci-workflows/.github/workflows/release-web.yml@' + LEGACY.encode() + b'"  ')
-            result = self.check('ready', **{w.CALLER: original})
-            self.assertEqual(result['content'], original.replace(LEGACY.encode(), TARGET.encode()))
-            self.assertEqual(result['exceptions'], ['lint'])
-            self.assertEqual([r['job'] for r in result['references']], ['validate', 'cli', 'web'])
-            self.assertEqual(result['review'], 'check')
-            self.assertFalse(result['rollback'])
-            self.assertEqual(result['findings'][0]['code'], 'PIN_ACCEPTED')
+            eol = b'\r\n' if crlf else b'\n'
+            quoted = uses(b'release-web.yml', LEGACY, b'"', trail=b'  ')
+            original = caller(crlf=crlf).replace(uses(b'release-web.yml', LEGACY) + eol, quoted + eol)
+            first = self.check('ready', **{w.CALLER: original})
+            self.assertEqual(first['comments'], {'updated': 0, 'added': 3})
+            expected = original.replace(quoted, uses(b'release-web.yml', TARGET, b'"', b' # v1.0.0', b'  '))
+            for name in (b'validate.yml', b'release-cli.yml'):
+                expected = expected.replace(uses(name, LEGACY) + eol,
+                                            uses(name, TARGET, comment=b' # v1.0.0') + eol)
+            self.assertEqual(first['content'], expected)
+            self.assertEqual(expected.count(b'\r\n'), original.count(b'\r\n'))
+            self.assertIn(EXCEPTION.replace(b'\n', eol), expected)
+            self.check('current', **{w.CALLER: expected})
+            second = self.check('ready', ctx=later, **{w.CALLER: expected})
+            self.assertEqual(second['comments'], {'updated': 3, 'added': 0})
+            self.assertEqual(second['content'], expected.replace(TARGET.encode(), NEXT.encode())
+                             .replace(b'# v1.0.0', b'# v1.1.0'))
+            self.assertEqual(second['content'].count(b'# v'), 3)
+            self.check('current', ctx=later, **{w.CALLER: second['content']})
+        self.assertEqual(first['exceptions'], ['lint'])
+        self.assertEqual([r['job'] for r in first['references']], ['validate', 'cli', 'web'])
+        self.assertEqual((first['review'], first['rollback']), ('check', False))
+        self.assertEqual(first['findings'][0]['code'], 'PIN_ACCEPTED')
 
     def test_version_comments(self):
         old = caller(OLD, comment=b' # v0.9.0').replace(
             b'release-cli.yml@' + OLD.encode() + b' # v0.9.0', b'release-cli.yml@' + OLD.encode())
         result = self.check('ready', **{w.CALLER: old})
-        self.assertEqual(result['comments'], 2)
+        self.assertEqual(result['comments'], {'updated': 2, 'added': 1})
         self.assertEqual(result['content'], old.replace(OLD.encode(), TARGET.encode()).replace(
-            b'# v0.9.0', b'# v1.0.0'))
+            b'# v0.9.0', b'# v1.0.0').replace(uses(b'release-cli.yml', TARGET) + b'\n',
+                                              uses(b'release-cli.yml', TARGET, comment=b' # v1.0.0') + b'\n'))
         self.check('current', **{w.CALLER: caller(TARGET, comment=b' # v1.0.0')})
         self.check('migrate', 'diverge do pin', **{w.CALLER: caller(OLD, comment=b' # v0.8.0')})
         self.check('migrate', 'diverge do pin', **{w.CALLER: caller(LEGACY, comment=b' # v0.9.0')})
         self.check('migrate', 'fora do formato', **{w.CALLER: caller(OLD, comment=b' # pin 0.9.0')})
+
+    def test_foreign_comments(self):
+        def note(pin):
+            return caller(pin).replace(uses(b'release-cli.yml', pin),
+                                       uses(b'release-cli.yml', pin, trail=b'   # job de CLI'))
+        self.check('migrate', 'terceiros na linha do pin em cli', **{w.CALLER: note(LEGACY)})
+        self.check('current', **{w.CALLER: note(TARGET)})
 
     def test_sources(self):
         self.check('current', **{w.CALLER: caller(TARGET)})
@@ -256,7 +283,8 @@ class Remote(unittest.TestCase):
         self.assertEqual(self.git(self.remote, 'diff', '--name-only', base, head), w.CALLER)
         blob = subprocess.run(['git', 'show', f'{head}:{w.CALLER}'], cwd=self.remote,
                               capture_output=True, check=True).stdout
-        self.assertEqual(blob, caller().replace(LEGACY.encode(), TARGET.encode()))
+        self.assertEqual(blob, caller().replace(b'@' + LEGACY.encode() + b'\n',
+                                                b'@' + TARGET.encode() + b' # v1.0.0\n'))
         self.assertEqual(self.git(self.remote, 'ls-tree', head, 'run.sh').split()[0], '100755')
         (path, body), = self.hub.posts
         self.assertEqual((path, body['base'], body['head']), (f'repos/{REPO}/pulls', 'main',
