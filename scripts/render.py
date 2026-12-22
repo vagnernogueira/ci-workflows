@@ -93,6 +93,7 @@ REQUIRE_ENDPOINTS: ${{ inputs.require-endpoints }}""" if is_web else '')
         source = insert(source, 'download', '' if is_web else DOWNLOAD)
         source = insert(source, 'images', 'IMAGES: ${{ needs.stage.outputs.images }}' if is_web else '')
         source = insert(source, 'webjobs', web if is_web else '')
+        source = insert(source, 'prepare', code + "\nprepare(json.loads(os.environ['PLAN']))")
         source = insert(source, 'publish', code + "\npublish(json.loads(os.environ['PLAN']))")
         yield 'release-' + profile, source.replace('@profile', profile).replace(
             '@previous', 'stage, test' if is_web else 'build')
