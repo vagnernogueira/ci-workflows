@@ -111,13 +111,13 @@ No componente web, `"imageLayout":"root"` preserva ghcr.io/owner/repo quando há
 
 ## Governança
 
-Execute `make audit FLEET=/caminho/fleet.json` com gh autenticado para leitura dos repositórios. O auditor inspeciona a revisão remota sem executar código dos projetos. Exemplo de configuração local:
+Execute `make audit FLEET=/caminho/fleet.json` com gh autenticado para leitura dos repositórios. O auditor inspeciona a revisão remota sem executar código dos projetos. A [documentação da auditoria](docs/audit.md) descreve o inventário, a política de referências, a transição de versões, os cenários dos workflows, a verificação da CI e os códigos do relatório. Exemplo de configuração local:
 
 ```json
-{"podman":true,"projects":{"owner/app":{"containers":{"site":"app"}},"owner/cli":{"pending":true}}}
+{"podman":true,"workflow":{"target":{"sha":"7a4e8f142a06b9796cf9f5180f28ba83dec7abbd","version":"legacy"},"accepted":[]},"projects":{"owner/app":{"containers":{"site":"app"}},"owner/cli":{"pending":true}}}
 ```
 
-Registre cada novo projeto no inventário. O mapa containers associa cada saída web ao nome local. Use pending durante a migração e remova ao adotar. O relatório JSON destaca alvos, ajuda, contrato, pins, jobs locais, versões, tags, SHA, hashes fornecidos pelo GitHub, manifesto, imagens e contêineres mapeados. Para cada job especializado, documente `- delivery-exception nome-do-job - motivo técnico detalhado` fora do bloco gerenciado em AGENTS.md. O código de saída 1 indica desvio, erro de consulta ou build Podman a investigar. Pendências planejadas permanecem visíveis.
+Registre cada novo projeto no inventário. A política `workflow` define o SHA aprovado e versões anteriores aceitas com prazo; sem ela, a auditoria termina com erro de configuração. O mapa containers associa cada saída web ao nome local. Use pending durante a migração e remova ao adotar. O relatório JSON separa falhas e avisos com códigos estáveis e destaca alvos, ajuda, contrato, pins, comportamento dos workflows, execução da CI no SHA, jobs locais, versões, tags, SHA, hashes fornecidos pelo GitHub, manifesto, imagens, contêineres mapeados e rascunhos. Para cada job especializado, documente `- delivery-exception nome-do-job - motivo técnico detalhado` fora do bloco gerenciado em AGENTS.md. O código de saída 1 indica desvio, erro de consulta ou build Podman a investigar; o código 2 indica inventário inválido. Pendências planejadas permanecem visíveis.
 
 No VPS com checkout em ~/ci-workflows, use `make setup`, configure ~/.config/project-delivery/fleet.json e instale as duas unidades em systemd/ no gerenciador do usuário. Ative com `systemctl --user enable --now project-delivery-audit.timer`. Consulte `journalctl --user -u project-delivery-audit.service`. O timer verifica diariamente às 07h15 de São Paulo. A opção podman pesquisa os eventos disponíveis da conta nos últimos sete dias. Para separar histórico anterior à ativação, defina monitorFrom em ISO 8601 com fuso. Eventos não provam qual projeto iniciou o build. Confira o ID da imagem antes de atribuir responsabilidade. Não há correção, publicação nem reinício automático.
 
