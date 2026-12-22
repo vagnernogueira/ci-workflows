@@ -5,6 +5,8 @@ help:
 	@echo "node-updates - Mostra as propostas Node.js para FLEET"
 	@echo "node-prs - Abre os PRs elegiveis em FLEET"
 	@echo "install-node-updates - Instala o agendamento na conta do VPS"
+	@echo "workflow-updates - Mostra as propostas de pin de ci-workflows para FLEET, com REPOS opcional"
+	@echo "workflow-prs - Abre os PRs de pin para os REPOS escolhidos em FLEET"
 	@echo "audit - Audita as entregas configuradas em FLEET"
 	@echo "setup - Instala as dependências de desenvolvimento"
 	@echo "dev - Executa o projeto em desenvolvimento"
@@ -58,3 +60,10 @@ node-prs:
 
 install-node-updates:
 	bash scripts/install-node-updates.sh
+
+.PHONY: workflow-updates workflow-prs
+workflow-updates:
+	$(PYTHON) scripts/workflow_updates.py "$(FLEET)" $(foreach repo,$(REPOS),--repo $(repo))
+
+workflow-prs:
+	$(PYTHON) scripts/workflow_updates.py "$(FLEET)" --apply $(foreach repo,$(REPOS),--repo $(repo))
