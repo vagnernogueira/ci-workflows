@@ -529,18 +529,28 @@ def run(job, command, fleet=None):
     managed = bool(os.environ.get('INVOCATION_ID'))
     guarded(lambda: begin(cfg, job, run_id))
     out, err, stopping = bytearray(), bytearray(), []
+    started, early = [], []
+
+    def forward(signum, frame):
+        # Instalado antes do Popen: um sinal anterior ao filho fica em early e é repassado ao criá-lo.
+        stopping.append(signum)
+        if not started:
+            early.append(signum)
+            return
+        with contextlib.suppress(ProcessLookupError):
+            started[0].send_signal(signum)
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, forward)
     try:
         child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as error:
         warn(f'{job} não iniciou ({type(error).__name__})')
         code = 127
     else:
-        def forward(signum, frame):
-            stopping.append(signum)
+        started.append(child)
+        for signum in early:
             with contextlib.suppress(ProcessLookupError):
                 child.send_signal(signum)
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(signum, forward)
         threads = [threading.Thread(target=tee, args=(child.stdout, sys.stdout.buffer, out, STDOUT_LIMIT, False)),
                    threading.Thread(target=tee, args=(child.stderr, sys.stderr.buffer, err, STDERR_TAIL, True))]
         for thread in threads:
@@ -548,6 +558,8 @@ def run(job, command, fleet=None):
         code = child.wait()
         for thread in threads:
             thread.join()
+        child.stdout.close()
+        child.stderr.close()
         code = 128 - code if code < 0 else code
     if stopping and managed:
         return code

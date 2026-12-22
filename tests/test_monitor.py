@@ -203,6 +203,21 @@ class Monitor(unittest.TestCase):
         incident = self.read_state()['incidents']['node-updates|*|missed']
         self.assertEqual(incident['count'], 2)
 
+    def test_signal_before_child_is_forwarded(self):
+        """SIGTERM entregue na janela entre o handler e o Popen chega ao filho em vez de matar o wrapper."""
+        real = subprocess.Popen
+        def popen(*args, **kwargs):
+            os.kill(os.getpid(), signal.SIGTERM)
+            return real(*args, **kwargs)
+        handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+        for number, handler in handlers.items():
+            self.addCleanup(signal.signal, number, handler)
+        env = self.env(at(22, '10:15:30'), INVOCATION_ID='b' * 32)
+        with patch.dict(os.environ, env, clear=True), patch.object(m.subprocess, 'Popen', popen):
+            code = m.run('audit', [sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.assertEqual(code, 143)
+        self.assertNotIn('end', self.read_state()['runs']['audit'][-1])
+
     def test_systemd_hooks_are_idempotent(self):
         invocation = 'a' * 32
         stopped = self.spawn(at(22, '10:15:30'), INVOCATION_ID=invocation)
