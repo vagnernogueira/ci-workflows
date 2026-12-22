@@ -85,9 +85,10 @@ Use um `gh` autenticado com leitura de Actions e releases do consumidor. Substit
 7. `target_commitish` igual ao SHA da tag. Se o GitHub devolver um branch, ele precisa ser o branch padrão e conter o SHA segundo a API compare. Outro SHA ou branch é recusado.
 8. Assets já presentes: nenhum fora da evidência, todos em estado `uploaded` e com digest igual ao registrado.
 9. Envio só dos ausentes, na ordem da evidência, com SHA256SUMS por último. Depois, nova conferência do conjunto completo.
-10. Releitura da lista de releases e do rascunho imediatamente antes de promover.
+10. Releitura imediatamente antes de promover: assets e digests, tag, lista de releases e rascunho (mesmo ID, ainda rascunho, marcador, canal, autor e `target_commitish`).
 11. No perfil web, promoção dos digests da evidência. A tag de versão no GHCR precisa estar ausente ou já apontar para o mesmo digest.
-12. Publicação do rascunho, com `make_latest` conforme a decisão abaixo.
+12. No perfil web, depois da promoção e antes de publicar, a mesma releitura do item 10. Se algo mudou, ou se a decisão de mover latest deixou de valer, o job para sem publicar.
+13. Publicação do rascunho, com `make_latest` conforme a decisão abaixo.
 
 ## Estados cobertos
 
@@ -109,6 +110,8 @@ Na tentativa 1 vale a regra geral: só uma versão estável de componente único
 
 Em reexecução, aliases e latest só se movem se a evidência original decidiu movê-los e se, na releitura antes da promoção, nenhuma outra release ou rascunho do mesmo prefixo tiver versão estável igual ou superior. Caso contrário, a reexecução promove só a tag de versão e publica sem latest. Aliases movidos por uma tentativa anterior não são revertidos.
 
+A troca de aliases não é atômica. Se outra versão estável igual ou superior do mesmo prefixo surgir enquanto a promoção web move os aliases, o job recusa com "Decisão de latest alterada durante a promoção" e não publica. Os aliases já movidos ficam como estão. A reexecução dos jobs com falha promove então só a tag de versão e publica sem latest. Na reexecução, rascunhos mais novos também contam.
+
 ## Bloqueios
 
 Todos os bloqueios encerram o job antes da escrita seguinte e preservam o que já existe. Decida manualmente fora do workflow. Remover um rascunho ou asset é uma decisão humana separada. Depois dela, a publicação exige reexecução dentro da janela ou uma nova versão.
@@ -129,8 +132,9 @@ Todos os bloqueios encerram o job antes da escrita seguinte e preservam o que j�
 | target_commitish divergente, target_commitish sem vínculo verificável | O GitHub devolveu outro SHA ou um branch que não é o padrão ou não contém o SHA |
 | Arquivo extra no rascunho | Asset fora da evidência |
 | Asset divergente ou incompleto no rascunho | Digest diferente ou envio interrompido em estado diferente de `uploaded` |
-| Assets incompletos, Assets enviados divergentes | O conjunto final não coincide com a evidência |
-| Rascunho alterado durante a publicação | O rascunho foi publicado, trocado ou duplicado durante os envios |
+| Assets incompletos, Assets enviados divergentes | O conjunto de assets não coincide com a evidência, antes ou depois da promoção |
+| Rascunho alterado durante a publicação | O rascunho foi publicado, trocado ou duplicado durante os envios ou a promoção |
+| Decisão de latest alterada durante a promoção | Surgiu versão estável igual ou superior enquanto os aliases eram movidos. Reexecute os jobs com falha para publicar sem latest |
 | Tag GHCR divergente, Promoção divergente | A tag de versão aponta para outro digest ou a promoção não confirmou o digest |
 
 ## Limites

@@ -169,6 +169,7 @@ class GitHub:
         self.test, self.sha = test, sha
         self.releases, self.registry, self.store, self.writes = [], {}, {}, []
         self.interrupt = self.current = self.target = self.after_upload = self.between = None
+        self.after_promote = None
         self.compare = 'ahead'
 
     def write(self, *event):
@@ -212,6 +213,8 @@ class GitHub:
             target = cmd[cmd.index('-t') + 1]
             self.write('promote', target)
             self.registry[target] = cmd[-1].split('@')[1]
+            if self.after_promote:
+                self.after_promote(target)
             return
         self.test.assertEqual(cmd[:4], ['gh', 'api', '--method', 'POST'])
         url, name = cmd[-1].split('?name=')
@@ -600,6 +603,71 @@ class Release(Fixture):
                 gh.attempt(plan, 1)
                 self.assertEqual(set(gh.registry), {r.image_repo(plan, n) + ':v2.0.0' for n in plan['outputs']})
                 self.assertEqual(gh.writes[-1], ('finish', 'v2.0.0', 'false'))
+
+    def test_recheck_after_promotion(self):
+        """Mudanças durante a promoção web impedem o PATCH; a reexecução publica sem regredir latest."""
+        plan = dict(d.plan(self.data, 'v2.0.0'), sha='a'*40, single=True)
+        self.images(plan)
+        os.environ['GITHUB_REF'] = 'refs/tags/v2.0.0'
+        frontend = r.image_repo(plan, 'frontend') + ':v2.0.0'
+        newer = dict(id=1, tag_name='v2.1.0', name='v2.1.0', draft=False, prerelease=False, assets=[])
+
+        def setup(change, attempt=1, release=plan):
+            gh = GitHub(self)
+            if attempt == 2:
+                gh.interrupt = ('promote', r.image_repo(plan, 'backend') + ':v2.0.0')
+                with self.assertRaisesRegex(RuntimeError, 'interrompida'):
+                    gh.attempt(release, 1)
+            gh.after_promote = lambda target: target == frontend and change(gh)
+            return gh, len(gh.writes)
+
+        asset = lambda gh: gh.releases[0]['assets'][0]
+        for reason, change, attempt in [
+                ('Assets enviados divergentes', lambda gh: asset(gh).update(digest='sha256:' + '0'*64), 1),
+                ('Assets incompletos', lambda gh: asset(gh).update(state='starter'), 1),
+                ('Assets incompletos', lambda gh: gh.releases[0]['assets'].pop(), 1),
+                ('Assets incompletos', lambda gh: gh.releases[0]['assets'].append(
+                    dict(name='extra.txt', state='uploaded', digest='sha256:' + '1'*64)), 1),
+                ('Tag alterada', lambda gh: setattr(gh, 'sha', 'b'*40), 1),
+                ('alterado', lambda gh: gh.releases[0].update(draft=False), 1),
+                ('alterado', lambda gh: gh.releases.append(dict(gh.releases[0], id=2)), 1),
+                ('sem vínculo', lambda gh: gh.releases[0].update(body='edited'), 1),
+                ('Rascunho divergente', lambda gh: gh.releases[0].update(prerelease=True), 1),
+                ('não criado pelo workflow', lambda gh: gh.releases[0].update(author={'login': 'x'}), 1),
+                ('target_commitish divergente', lambda gh: gh.releases[0].update(target_commitish='c'*40), 1),
+                ('Decisão de latest', lambda gh: gh.releases.append(dict(newer)), 1),
+                ('Decisão de latest', lambda gh: gh.releases.append(dict(newer, draft=True)), 2),
+                ('Assets enviados divergentes', lambda gh: asset(gh).update(digest='sha256:' + '0'*64), 0),
+                ('sem vínculo', lambda gh: gh.releases[0].update(body='edited'), 0)]:
+            with self.subTest(reason=reason, attempt=attempt):
+                # Tentativa 0 marca o caso sem mover latest: a reconferência vale do mesmo jeito.
+                release = dict(plan, single=False) if attempt == 0 else plan
+                gh, count = setup(change, attempt, release)
+                with self.assertRaisesRegex(ValueError, reason):
+                    gh.attempt(release, attempt or 1)
+                self.assertIn(('promote', frontend), gh.since(count))
+                self.assertFalse([e for e in gh.since(count) if e[0] == 'finish'])
+
+        gh, _ = setup(lambda gh: gh.releases.append(dict(newer)))
+        with self.assertRaisesRegex(ValueError, 'Decisão de latest'):
+            gh.attempt(plan, 1)
+        moved = dict(gh.registry)
+        self.assertIn(r.image_repo(plan, 'backend') + ':latest', moved)
+        self.assertTrue(gh.release(100)['draft'])
+        gh.after_promote, count = None, len(gh.writes)
+        gh.attempt(plan, 2)
+        self.assertEqual(gh.registry, moved)
+        self.assertTrue(all(e[1].endswith(':v2.0.0') for e in gh.since(count) if e[0] == 'promote'))
+        self.assertEqual(gh.since(count)[-1], ('finish', 'v2.0.0', 'false'))
+
+        for single, change in [(True, lambda gh: None), (False, lambda gh: gh.releases.append(dict(newer))),
+                               (True, lambda gh: gh.releases.append(dict(newer, tag_name='v1.9.0')))]:
+            with self.subTest(single=single):
+                positive = dict(plan, single=single)
+                gh, count = setup(change, release=positive)
+                gh.attempt(positive, 1)
+                self.assertEqual(gh.writes[-1], ('finish', 'v2.0.0', 'true' if single else 'false'))
+                self.assertFalse(gh.release(100)['draft'])
 
     def test_unpersisted_evidence(self):
         self.prepare(self.cli)

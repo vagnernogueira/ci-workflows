@@ -371,6 +371,25 @@ jobs:
                           'target_commitish sem vínculo verificável')
 
 
+          def confirm(plan, draft, note, original, attempt):
+              """Relê assets, tag, rascunho e releases. Devolve a decisão de latest sem regressão."""
+              sums = original['assets']
+              items = assets('releases/' + str(draft['id']))
+              require(len(items) == len(sums) and all(item['state'] == 'uploaded' for item in items),
+                      'Assets incompletos')
+              uploaded = {asset['name']: asset.get('digest') for asset in items}
+              require(uploaded == {name: 'sha256:' + digest for name, digest in sums.items()},
+                      'Assets enviados divergentes')
+              live_tag(plan)
+              listed = releases()
+              same = [item for item in listed if item['tag_name'] == plan['tag']]
+              require([item['id'] for item in same] == [draft['id']] and same[0]['draft'],
+                      'Rascunho alterado durante a publicação')
+              check_draft(plan, same[0], note)
+              others = [item for item in listed if item['id'] != draft['id']]
+              return original['latest'] and latest(plan, others, drafts=attempt > 1)
+
+
           def publish(plan):
               """Cria o rascunho ou retoma o desta execução, envia só o que falta e promove após conferir."""
               env = os.environ
@@ -401,24 +420,12 @@ jobs:
                       subprocess.run(['gh', 'api', '--method', 'POST', '-H', 'Content-Type: application/octet-stream',
                                       '--input', str(Path('release', name)), '--silent',
                                       draft['upload_url'].split('{')[0] + '?name=' + name], check=True)
-              items = assets(endpoint)
-              require(len(items) == len(sums) and all(item['state'] == 'uploaded' for item in items),
-                      'Assets incompletos')
-              uploaded = {asset['name']: asset.get('digest') for asset in items}
-              require(uploaded == {name: 'sha256:' + digest for name, digest in sums.items()},
-                      'Assets enviados divergentes')
-              live_tag(plan)
-              # Lista e rascunho relidos agora: latest e aliases nunca voltam para trás após concorrência.
-              listed = releases()
-              same = [item for item in listed if item['tag_name'] == tag]
-              require([item['id'] for item in same] == [draft['id']] and same[0]['draft'],
-                      'Rascunho alterado durante a publicação')
-              check_draft(plan, same[0], note)
-              others = [item for item in listed if item['id'] != draft['id']]
-              move = original['latest'] and latest(plan, others, drafts=attempt > 1)
+              move = confirm(plan, draft, note, original, attempt)
               if plan['profile'] == 'web':
                   promote(plan, original['images'], move)
-                  live_tag(plan)
+                  # A promoção não é atômica: nada é publicado se o estado mudou enquanto ela rodava.
+                  require(confirm(plan, draft, note, original, attempt) or not move,
+                          'Decisão de latest alterada durante a promoção')
               api(endpoint, '--method', 'PATCH', body={
                   'draft': False, 'make_latest': 'true' if move else 'false'})
 
@@ -699,6 +706,25 @@ jobs:
                           'target_commitish sem vínculo verificável')
 
 
+          def confirm(plan, draft, note, original, attempt):
+              """Relê assets, tag, rascunho e releases. Devolve a decisão de latest sem regressão."""
+              sums = original['assets']
+              items = assets('releases/' + str(draft['id']))
+              require(len(items) == len(sums) and all(item['state'] == 'uploaded' for item in items),
+                      'Assets incompletos')
+              uploaded = {asset['name']: asset.get('digest') for asset in items}
+              require(uploaded == {name: 'sha256:' + digest for name, digest in sums.items()},
+                      'Assets enviados divergentes')
+              live_tag(plan)
+              listed = releases()
+              same = [item for item in listed if item['tag_name'] == plan['tag']]
+              require([item['id'] for item in same] == [draft['id']] and same[0]['draft'],
+                      'Rascunho alterado durante a publicação')
+              check_draft(plan, same[0], note)
+              others = [item for item in listed if item['id'] != draft['id']]
+              return original['latest'] and latest(plan, others, drafts=attempt > 1)
+
+
           def publish(plan):
               """Cria o rascunho ou retoma o desta execução, envia só o que falta e promove após conferir."""
               env = os.environ
@@ -729,24 +755,12 @@ jobs:
                       subprocess.run(['gh', 'api', '--method', 'POST', '-H', 'Content-Type: application/octet-stream',
                                       '--input', str(Path('release', name)), '--silent',
                                       draft['upload_url'].split('{')[0] + '?name=' + name], check=True)
-              items = assets(endpoint)
-              require(len(items) == len(sums) and all(item['state'] == 'uploaded' for item in items),
-                      'Assets incompletos')
-              uploaded = {asset['name']: asset.get('digest') for asset in items}
-              require(uploaded == {name: 'sha256:' + digest for name, digest in sums.items()},
-                      'Assets enviados divergentes')
-              live_tag(plan)
-              # Lista e rascunho relidos agora: latest e aliases nunca voltam para trás após concorrência.
-              listed = releases()
-              same = [item for item in listed if item['tag_name'] == tag]
-              require([item['id'] for item in same] == [draft['id']] and same[0]['draft'],
-                      'Rascunho alterado durante a publicação')
-              check_draft(plan, same[0], note)
-              others = [item for item in listed if item['id'] != draft['id']]
-              move = original['latest'] and latest(plan, others, drafts=attempt > 1)
+              move = confirm(plan, draft, note, original, attempt)
               if plan['profile'] == 'web':
                   promote(plan, original['images'], move)
-                  live_tag(plan)
+                  # A promoção não é atômica: nada é publicado se o estado mudou enquanto ela rodava.
+                  require(confirm(plan, draft, note, original, attempt) or not move,
+                          'Decisão de latest alterada durante a promoção')
               api(endpoint, '--method', 'PATCH', body={
                   'draft': False, 'make_latest': 'true' if move else 'false'})
 
