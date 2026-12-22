@@ -36,14 +36,20 @@ O alvo e as versões aceitas vêm de `fleet.workflow`, no mesmo inventário da a
 O validador recusa registro parcial, campo extra, chave JSON repetida, tipo ou valor fora do formato, SHA abreviado, versão RC, `accepted` igual ou posterior à versão e evidência sem `https`.
 
 ```sh
+# MATRIX_RUN: execução de validate, nesta revisão, em que um PR que só troca o SHA do caller
+# rodou os jobs node-review. Deixe vazio enquanto não houver essa prova.
+review=()
+if [ -n "${MATRIX_RUN:-}" ]; then
+  review=(--caller-change-review --evidence "caller-review=$MATRIX_RUN")
+fi
 .venv/bin/python scripts/compatibility.py generate --version v1.0.0 --sha "$SHA" \
   --skill-commit "$SKILL" --skill-repo ~/agent-skills \
   --evidence self-test=https://github.com/vagnernogueira/ci-workflows/actions/runs/ID \
-  --accepted "legacy=$LEGACY@2027-01-31T00:00:00Z" > delivery-compatibility.json
+  --accepted "legacy=$LEGACY@2027-01-31T00:00:00Z" "${review[@]}" > delivery-compatibility.json
 .venv/bin/python scripts/compatibility.py validate delivery-compatibility.json --version v1.0.0 --sha "$SHA" --git
 ```
 
-Rode no checkout de ci-workflows. `generate` confere que o SHA existe e que uma tag local de mesma versão aponta para ele. `--git` refaz a derivação a partir da revisão e recusa divergências. Use `--caller-change-review` somente depois de comprovar a etapa B nessa revisão. O registro vai como asset da release `vX.Y.Z`. O atualizador só o aceita se a release for estável, o digest informado pelo GitHub conferir com o download, a tag apontar para `workflow.target.sha` e os rótulos coincidirem com os da política.
+Rode no checkout de ci-workflows. `generate` confere que o SHA existe e que uma tag local de mesma versão aponta para ele. `--git` refaz a derivação a partir da revisão e recusa divergências. `--caller-change-review` não pode ser derivado da revisão: só entra com a prova da matriz, que fica registrada em `evidence` como `caller-review`. Antes de publicar, confira esse link e `requirements.callerChangeReview`. Sem a prova o campo fica `false` e os consumidores Node ficam `blocked`, salvo `with.all-node-prs: true`. O registro vai como asset da release `vX.Y.Z`. O atualizador só o aceita se a release for estável, o digest informado pelo GitHub conferir com o download, a tag apontar para `workflow.target.sha` e os rótulos coincidirem com os da política.
 
 ## Prévia e PRs
 
@@ -75,7 +81,7 @@ Saídas: 0 sem erro de projeto, 1 com algum `error`, 2 inventário ou política 
 
 1. Todas as referências centrais do caller precisam usar o mesmo SHA completo. O pin precisa estar em `accepted` dentro do prazo e no `accepted` do registro alvo, também no prazo. A exceção é a reversão: um pin aceito com versão maior que o alvo volta para o alvo sem depender do registro antigo.
 2. `delivery.json` deve ser válido no contrato v1, ter a branch padrão e um `schemaVersion` de `schemaVersions`. O Makefile precisa expor a interface de cada perfil, com a mesma checagem da auditoria.
-3. O caller precisa chamar `validate.yml` e o release de cada perfil, usar só workflows do registro, passar apenas inputs e secrets conhecidos (incluindo os obrigatórios), sem `secrets: inherit`, e conceder as permissões de `requirements.calls`.
+3. O caller precisa chamar exatamente uma vez `validate.yml` e o release de cada perfil declarado no contrato, como na auditoria de `behavior.py`. Chamada repetida, release de perfil sem componente e workflow fora do registro vão para migração. Cada chamada passa apenas inputs e secrets conhecidos (incluindo os obrigatórios), sem `secrets: inherit`, e concede as permissões de `requirements.calls`. Jobs que não chamam ci-workflows ficam intactos.
 4. Todo pin proposto termina com o comentário gerenciado `# vX.Y.Z` da versão alvo. Um comentário existente nesse formato precisa corresponder à versão de origem e só a versão muda (`comments.updated`). Uma linha sem comentário recebe ` # vX.Y.Z` logo após o SHA ou a aspa final, antes dos espaços e do fim de linha originais (`comments.added`). É o caso da primeira migração dos callers legados. Um comentário de terceiros na linha do pin não é alterado: como a posição da versão fica ambígua, a proposta vai para migração. Um comentário que cite versão fora do formato também vai, mesmo sem troca. Repetir a prévia sobre o resultado dá `current`. A versão seguinte só atualiza os comentários, sem duplicá-los.
 5. Só os 40 caracteres do SHA e os comentários gerenciados mudam. O YAML resultante deve ser igual ao original com as referências trocadas, e cada linha central precisa terminar com o SHA e a versão do alvo. Fim de linha (inclusive CRLF), aspas, espaços, modo do arquivo, comentários de outras linhas e jobs próprios (relatados em `exceptions`) ficam como estão.
 
@@ -96,7 +102,7 @@ As verificações relatadas contam as execuções `node-review`. Os jobs só tê
 
 - Há no máximo um PR automático aberto por consumidor, em `automation/ci-workflows-vX.Y.Z`, do próprio repositório e com base na branch padrão. PRs de fork ou para outra base não contam.
 - Uma branch existente só é reutilizada se tiver um único commit com o título esperado sobre a base atual e a mesma árvore. Caso contrário a proposta usa `automation/ci-workflows-vX.Y.Z-<12 hex da base>` e lista a anterior em `skipped`. Se as duas divergirem, o projeto termina com erro para inspeção.
-- Antes de escrever, o atualizador confere de novo a branch padrão e os PRs automáticos. Se a base avançou, nada é enviado. O push não usa `+` nem `--force`, então uma branch criada por terceiros nesse intervalo é recusada pelo servidor. Se o push já ocorreu e a criação do PR falhou, a próxima execução reutiliza a branch.
+- Antes de escrever, o atualizador confere de novo a branch padrão e relê o histórico de PRs automáticos com a mesma política da primeira leitura. Se a base avançou, nada é enviado. Se no intervalo surgiu um PR aberto, uma recusa ou um merge do alvo, o resultado é `open`, `declined` ou `reverted` com `changed: true`, sem push nem PR. O push não usa `+` nem `--force`, então uma branch criada por terceiros nesse intervalo é recusada pelo servidor. Se o push já ocorreu e a criação do PR falhou, a próxima execução reutiliza a branch.
 - PRs abertos de pessoas que também alteram o caller aparecem em `concurrent` e no corpo do PR.
 
 ## Segurança

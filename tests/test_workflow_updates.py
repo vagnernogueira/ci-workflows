@@ -164,6 +164,26 @@ class Assess(unittest.TestCase):
             b'release-cli.yml@', b'release-yaml.yml@')})
         self.check('migrate', 'schemaVersion', ctx=context(record(sha=TARGET, schemaVersions=[2])))
 
+    def test_one_call_per_workflow(self):
+        def extra(name, workflow):
+            return (caller() + f'  {name}:\n    uses: vagnernogueira/ci-workflows/.github/workflows/'
+                    f'{workflow}@{LEGACY}\n'.encode())
+        site, cli = CONTRACT['components']
+        head, rest = caller().split(b'  cli:')
+        web_only = head + b'  web:' + rest.split(b'  web:')[1]
+        self.check('migrate', 'validate.yml chamado mais de uma vez: validate, again',
+                   **{w.CALLER: extra('again', 'validate.yml')})
+        self.check('migrate', 'release-cli.yml chamado mais de uma vez: cli, again',
+                   **{w.CALLER: extra('again', 'release-cli.yml')})
+        self.check('migrate', 'web chama release-web.yml sem componente desse perfil',
+                   **{'delivery.json': json.dumps(dict(CONTRACT, components=[cli])).encode()})
+        self.check('migrate', 'Caller sem release-cli.yml', **{w.CALLER: web_only})
+        result = self.check('ready', **{'delivery.json': json.dumps(dict(CONTRACT, components=[site])).encode(),
+                                        w.CALLER: web_only})
+        self.assertEqual((result['exceptions'], [r['job'] for r in result['references']]),
+                         (['lint'], ['validate', 'web']))
+        self.assertIn(EXCEPTION, result['content'])
+
     def test_review(self):
         node = json.dumps(dict(CONTRACT, nodeVersion='24.1.0', nodeUpdates='minor')).encode()
         manual = record(sha=TARGET)
@@ -363,6 +383,22 @@ class Remote(unittest.TestCase):
         os.symlink('../../Makefile', self.work / w.CALLER)
         self.commit('link')
         self.assertRegex(self.propose()['reason'], 'regular')
+
+    def test_history_changes_before_write(self):
+        before = self.refs()
+        for state, merged, expected in [('closed', False, 'declined'), ('closed', True, 'reverted'),
+                                        ('open', False, 'open')]:
+            self.hub.prs.clear()
+            self.hub.hooks = [None, lambda state=state, merged=merged: self.hub.pr(
+                'automation/ci-workflows-v1.0.0', state=state, merged=merged)]
+            result = self.propose(apply=True)
+            with self.subTest(expected=expected):
+                self.assertEqual((result['status'], result['proposal'], result['changed']),
+                                 (expected, 'v1.0.0', True))
+                self.assertEqual((self.hub.posts, self.refs()), ([], before))
+                self.assertEqual('checks' in result, expected == 'open')
+        self.hub.prs.clear()
+        self.assertEqual(self.propose()['status'], 'planned')
 
     def test_ssh_only(self):
         with mock.patch.object(w, 'PROTOCOL', ('-c', 'protocol.allow=never',
