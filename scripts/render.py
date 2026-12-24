@@ -44,6 +44,14 @@ FILES = '''for file in "${files[@]}"; do
 done'''
 
 
+# A cópia de compatibilidade já foi testada e seu hash permanece em SHA256SUMS.
+DEDUPLICATE = '''for file in "${files[@]}"; do
+  if [[ "$OUTPUT" == "$file.exe" ]] && cmp -s -- "$OUTPUT" "$file"; then
+    rm -- "$file"
+  fi
+done'''
+
+
 def insert(source, label, content):
     marker = '# @' + label
     line, = [line for line in source.splitlines() if line.strip() == marker]
@@ -90,6 +98,7 @@ REQUIRE_ENDPOINTS: ${{ inputs.require-endpoints }}""" if is_web else '')
   run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin""" if is_web else '')
         source = insert(source, 'build', BUILD[profile])
         source = insert(source, 'files', FILES)
+        source = insert(source, 'deduplicate', '' if is_web else DEDUPLICATE)
         source = insert(source, 'download', '' if is_web else DOWNLOAD)
         source = insert(source, 'images', 'IMAGES: ${{ needs.stage.outputs.images }}' if is_web else '')
         source = insert(source, 'webjobs', web if is_web else '')

@@ -38,15 +38,27 @@ def artifacts(plan):
     files = {}
     for primary, names in groups.items():
         folder = root if len(expected) == 1 else root / (plan['profile'] + '-' + primary)
-        require(not folder.is_symlink() and
-                {p.name for p in folder.iterdir()} == set(names) | {'SHA256SUMS'},
-                'Conteúdo inesperado')
+        require(folder.is_dir() and not folder.is_symlink(), 'Pasta inválida')
+        present = {p.name for p in folder.iterdir()}
+        expected_files = set(names) | {'SHA256SUMS'}
+        alias = primary[:-4] if primary.endswith('.exe') else None
+        restore = (plan['profile'] == 'cli' and alias in links and links[alias] == primary
+                   and present == expected_files - {alias})
+        require(restore or present == expected_files, 'Conteúdo inesperado')
         sums = folder / 'SHA256SUMS'
         require(sums.is_file() and not sums.is_symlink(), 'Lista inválida')
         lines = sums.read_text().splitlines()
         require(len(lines) == len(names), 'Hash divergente')
         for name in names:
             payload = folder / name
+            if restore and name == alias:
+                # O principal já passou pela validação e o SHA é conferido nos dois nomes.
+                source = files[primary]
+                digest = sha256(source)
+                require(any(f'{digest} {mark}{alias}' in lines for mark in ' *'),
+                        'Hash divergente no alias')
+                with source.open('rb') as src, payload.open('xb') as dst:
+                    shutil.copyfileobj(src, dst)
             require(payload.is_file() and not payload.is_symlink() and payload.stat().st_size,
                     'Arquivo inválido')
             digest = sha256(payload)

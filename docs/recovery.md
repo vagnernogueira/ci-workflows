@@ -2,7 +2,7 @@
 
 Este guia cobre uma publicação interrompida no job `publish` de release-cli.yml ou release-web.yml. A retomada acontece só na reexecução da execução original do push da tag, com o mesmo run ID e uma tentativa maior. Um novo push da mesma tag, um workflow_dispatch ou outra execução nunca retomam o rascunho.
 
-Nada é apagado nem substituído automaticamente: assets, rascunhos, tags de versão no GHCR, aliases, latest e artefatos do Actions ficam como estão. A limpeza de rascunhos antigos é uma decisão separada. O inventário de rascunhos fica com a auditoria.
+Durante a retomada, nada é apagado nem substituído automaticamente. A [limpeza de temporários](artifacts.md) só atua depois da publicação conferida e da execução bem-sucedida. Na retomada, assets, rascunhos, tags de versão no GHCR, aliases, latest e artefatos do Actions ficam como estão. A limpeza de rascunhos antigos é uma decisão separada. O inventário de rascunhos fica com a auditoria.
 
 ## Evidência original
 
