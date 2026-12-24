@@ -111,6 +111,8 @@ No componente web, `"imageLayout":"root"` preserva ghcr.io/owner/repo quando há
 
 ## Governança
 
+Veja a [economia de cota e limpeza de temporários](docs/artifacts.md) para a prévia, a conferência de releases e o serviço do VPS.
+
 Execute `make audit FLEET=/caminho/fleet.json` com gh autenticado para leitura dos repositórios. O auditor inspeciona a revisão remota sem executar código dos projetos. A [documentação da auditoria](docs/audit.md) descreve o inventário, a política de referências, a transição de versões, os cenários dos workflows, a verificação da CI e os códigos do relatório. Exemplo de configuração local:
 
 ```json

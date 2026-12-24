@@ -29,5 +29,7 @@ make() {
                                     OUTPUT='tool.exe',PLAN='{}',COMPONENT='cli',VERSION='1.0.0'))
             self.assertEqual(Path(work,'tested').read_bytes(),
                              b'OUTPUT=tool.exe\nOUTPUT=tool\nOUTPUT=tool.sha256\n')
+            self.assertFalse(Path(work, "dist/tool").exists())
+            self.assertTrue(Path(work, "dist/tool.exe").is_file())
             sums = Path(work,'dist/SHA256SUMS').read_bytes().splitlines()
             self.assertEqual([line.split()[-1] for line in sums], [b'tool.exe',b'tool',b'tool.sha256'])

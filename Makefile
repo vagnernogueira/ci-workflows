@@ -1,6 +1,9 @@
 .DEFAULT_GOAL := help
 .PHONY: help
 help:
+	@echo "artifacts - Mostra temporários de CLI removíveis na frota FLEET"
+	@echo "clean-artifacts - Confere novamente e remove os temporários elegíveis em FLEET"
+	@echo "install-artifacts - Instala a limpeza a cada 30 minutos no VPS"
 	@echo "help - Lista os alvos e seus parâmetros"
 	@echo "node-updates - Mostra as propostas Node.js para FLEET"
 	@echo "node-prs - Abre os PRs elegiveis em FLEET"
@@ -86,3 +89,13 @@ workflow-updates:
 
 workflow-prs:
 	$(PYTHON) scripts/workflow_updates.py "$(FLEET)" --apply $(foreach repo,$(REPOS),--repo $(repo))
+
+.PHONY: artifacts clean-artifacts install-artifacts
+artifacts:
+	$(PYTHON) scripts/artifacts.py "$(FLEET)"
+
+clean-artifacts:
+	$(PYTHON) scripts/artifacts.py "$(FLEET)" --apply
+
+install-artifacts:
+	bash scripts/install-artifacts.sh

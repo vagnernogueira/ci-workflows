@@ -1,0 +1,13 @@
+[Unit]
+Description=Remove verified temporary CLI uploads from GitHub Actions
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/project-artifacts
+Environment=TMPDIR=%h/tmp/project-artifacts
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=15min
+ExecStartPre=/usr/bin/mkdir -p %h/tmp/project-artifacts
+ExecStart=%h/ci-workflows/.venv/bin/python -B scripts/artifacts.py %h/.config/project-delivery/fleet.json --apply
