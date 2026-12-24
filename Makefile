@@ -1,6 +1,8 @@
 .DEFAULT_GOAL := help
 .PHONY: help
 help:
+	@echo "usage - Exibe o consumo mensal estimado pelos dados do VPS"
+	@echo "install-usage - Instala amostragem horária e revisão semanal no VPS"
 	@echo "artifacts - Mostra temporários de CLI removíveis na frota FLEET"
 	@echo "clean-artifacts - Confere novamente e remove os temporários elegíveis em FLEET"
 	@echo "install-artifacts - Instala a limpeza a cada 30 minutos no VPS"
@@ -99,3 +101,10 @@ clean-artifacts:
 
 install-artifacts:
 	bash scripts/install-artifacts.sh
+
+.PHONY: usage install-usage
+usage:
+	@$(PYTHON) scripts/usage.py
+
+install-usage:
+	bash scripts/install-usage.sh

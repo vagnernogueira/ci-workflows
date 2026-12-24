@@ -136,6 +136,16 @@ No VPS com checkout em ~/ci-workflows, use `make setup`, configure ~/.config/pro
 
 As prévias (`audit`, `node-updates`, `workflow-updates`, `monitor-status`) só leem. Os alvos `node-prs` e `workflow-prs` abrem PRs nos consumidores, e os alvos `install-*` alteram unidades do systemd do usuário. Use todos eles a partir do checkout `~/ci-workflows` sincronizado com a main.
 
+### Cota do GitHub Actions
+
+No VPS, use `make install-usage` na main limpa e sincronizada. O serviço `project-usage` consulta apenas os repositórios privados do titular autenticado em `gh` no GitHub.com. Usa somente leitura, sem executar Actions, alterar orçamentos ou enviar mensagens. Acompanhe com `systemctl --user status project-usage.timer` e `journalctl --user -u project-usage.service`. Para interromper, use `systemctl --user disable --now project-usage.timer`.
+
+Confira `make usage` toda semana e antes de publicar uma série de versões. O serviço amostra os artefatos ativos a cada hora. Atualiza o custo estimado dos jobs no início de cada semana e de cada mês em UTC. O estado em `~/.local/state/project-usage/usage.json` guarda só contagens, horários, titular e totais do mês observado. Em caso de falha na coleta, confira a data da última amostra e os registros do serviço.
+
+- Revise o ritmo das entregas ao atingir 0,35 GB-mês projetados ou US$ 9 em execução. O campo `review` sinaliza esses limites internos. No [painel da conta](https://github.com/settings/billing), confira os valores efetivos e preserve o bloqueio do excedente pago e os avisos de 90% e 100%. Ao detectar recusa por cota, suspenda uploads e siga o procedimento de project-delivery.
+- `sampled_gb_month` soma o tamanho observado em cada hora e divide pelas horas do mês. `projected_gb_month` acrescenta a projeção do tamanho atual até o fim do mês. `missing_hours` conta horas passadas sem amostra. Os totais são parciais, especialmente no primeiro mês. Podem faltar arquivos entre amostras, Packages e dados anteriores à instalação.
+- `compute.estimated_usd` usa as [tarifas de runners padrão](https://docs.github.com/en/billing/reference/actions-runner-pricing) de dezembro de 2026 e arredonda cada job alocado e concluído ao minuto superior. Conta tentativas pelo início do job, inclusive reexecuções, e exclui a execução dinâmica do Dependabot. Confira `unknown_jobs`, alterações de tarifa e execuções excluídas ao comparar com a fatura.
+
 ### Registro de compatibilidade e primeira homologação
 
 Cada versão homologada de ci-workflows é uma tag estável `vX.Y.Z` cuja release traz o asset `delivery-compatibility.json`. O registro diz com que contrato, skill project-delivery, workflows, inputs, secrets e permissões a versão é compatível, e quais pins legados podem migrar para ela até um prazo. `scripts/compatibility.py` gera e valida o registro, e `scripts/workflow_updates.py` só propõe PRs para um alvo com registro publicado e conferido. Os campos estão em [docs/workflow-updates.md](docs/workflow-updates.md#registro-de-compatibilidade).
