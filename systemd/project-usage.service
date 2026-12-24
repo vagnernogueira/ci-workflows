@@ -1,0 +1,13 @@
+[Unit]
+Description=Estimate monthly private Actions usage on GitHub
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/project-usage
+Environment=TMPDIR=%h/tmp/project-usage
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=30min
+ExecStartPre=/usr/bin/mkdir -p %h/tmp/project-usage
+ExecStart=/usr/bin/python3 -B scripts/usage.py --sample
